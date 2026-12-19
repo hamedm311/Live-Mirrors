@@ -65,6 +65,29 @@ type Config struct {
 	Download          DownloadConfig `json:"download"`
 	Disk              DiskConfig     `json:"disk"`
 	Nginx             NginxConfig    `json:"nginx"`
+	Panel             PanelConfig    `json:"panel"`
+	Certs             CertsConfig    `json:"certs"`
+}
+
+type PanelConfig struct {
+	// Listen address of the web panel, e.g. ":8686" ("" disables the panel).
+	Listen string `json:"listen"`
+	// TLS: "self-signed" (generated automatically), "files" (tls_cert/tls_key) or "off".
+	TLS     string `json:"tls"`
+	TLSCert string `json:"tls_cert"`
+	TLSKey  string `json:"tls_key"`
+	// Allow restricts panel access to these CIDRs/IPs (empty = everyone).
+	Allow []string `json:"allow"`
+	// SessionTTL is the absolute session lifetime, IdleTimeout the inactivity limit.
+	SessionTTL  Duration `json:"session_ttl"`
+	IdleTimeout Duration `json:"idle_timeout"`
+}
+
+type CertsConfig struct {
+	// Helper issues Let's Encrypt certificates (certbot --webroot) as root.
+	Helper []string `json:"helper"`
+	// Email for the ACME account (only used when no account exists yet).
+	Email string `json:"email"`
 }
 
 type DiskConfig struct {
@@ -151,6 +174,15 @@ func Default() Config {
 			ListenHTTP:  []string{"80", "[::]:80"},
 			ListenHTTPS: []string{"443", "[::]:443"},
 		},
+		Panel: PanelConfig{
+			Listen:      ":8686",
+			TLS:         "self-signed",
+			SessionTTL:  Duration{7 * 24 * time.Hour},
+			IdleTimeout: Duration{12 * time.Hour},
+		},
+		Certs: CertsConfig{
+			Helper: []string{"sudo", "-n", "/usr/local/libexec/livemirror/livemirror-cert"},
+		},
 	}
 }
 
@@ -208,6 +240,18 @@ func (c Config) Validate() error {
 	}
 	if len(c.Nginx.TestCmd) == 0 || len(c.Nginx.ReloadCmd) == 0 {
 		errs = append(errs, errors.New("nginx.test_cmd and nginx.reload_cmd are required"))
+	}
+	switch c.Panel.TLS {
+	case "self-signed", "off":
+	case "files":
+		if c.Panel.TLSCert == "" || c.Panel.TLSKey == "" {
+			errs = append(errs, errors.New("panel.tls \"files\" needs panel.tls_cert and panel.tls_key"))
+		}
+	default:
+		errs = append(errs, errors.New("panel.tls must be self-signed, files or off"))
+	}
+	if c.Panel.SessionTTL.Duration < time.Minute || c.Panel.IdleTimeout.Duration < time.Minute {
+		errs = append(errs, errors.New("panel.session_ttl and panel.idle_timeout must be >= 1m"))
 	}
 	if len(c.Nginx.ListenHTTP) == 0 {
 		errs = append(errs, errors.New("nginx.listen_http needs at least one entry"))

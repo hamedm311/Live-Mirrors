@@ -1,3 +1,4 @@
-# LiveMirror may only test and reload nginx.
+# LiveMirror may only test and reload nginx, and request Let's Encrypt
+# certificates through its own helper (which validates every argument).
 Defaults:livemirror !requiretty
-livemirror ALL=(root) NOPASSWD: /usr/sbin/nginx -t, /usr/bin/systemctl reload nginx
+livemirror ALL=(root) NOPASSWD: /usr/sbin/nginx -t, /usr/bin/systemctl reload nginx, /usr/local/libexec/livemirror/livemirror-cert *

@@ -117,6 +117,27 @@ var migrations = [][]string{
 			PRIMARY KEY (mirror_id, day)
 		)`,
 	},
+	{ // 3: web panel (settings, sessions, audit log)
+		`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+		`CREATE TABLE sessions (
+			id           TEXT PRIMARY KEY,
+			created_at   INTEGER NOT NULL,
+			last_seen_at INTEGER NOT NULL,
+			expires_at   INTEGER NOT NULL,
+			ip           TEXT NOT NULL DEFAULT '',
+			user_agent   TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE audit_log (
+			id     INTEGER PRIMARY KEY AUTOINCREMENT,
+			at     INTEGER NOT NULL,
+			ip     TEXT NOT NULL DEFAULT '',
+			action TEXT NOT NULL,
+			target TEXT NOT NULL DEFAULT '',
+			detail TEXT NOT NULL DEFAULT '',
+			ok     INTEGER NOT NULL DEFAULT 1
+		)`,
+		`CREATE INDEX audit_at ON audit_log (at)`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

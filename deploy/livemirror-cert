@@ -1,0 +1,51 @@
+#!/bin/sh
+# LiveMirror certificate helper, run as root through sudo by the daemon.
+#   livemirror-cert issue DOMAIN [DOMAIN...] [--email=ADDR]
+#   livemirror-cert info  DOMAIN
+# Prints cert=, key= and not_after= lines. Every argument is validated: sudo
+# lets the daemon call this script with arbitrary arguments.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ACME_ROOT=/var/www/livemirror-acme
+DOMAIN_RE='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$'
+EMAIL_RE='^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'
+
+die() { echo "$*" >&2; exit 2; }
+[ $# -ge 2 ] || die "usage: livemirror-cert issue|info DOMAIN..."
+action=$1; shift
+
+domains=""; email=""
+for a in "$@"; do
+    case "$a" in
+        --email=*)
+            email=${a#--email=}
+            printf '%s' "$email" | grep -Eq "$EMAIL_RE" || die "invalid email";;
+        *)
+            printf '%s' "$a" | grep -Eq "$DOMAIN_RE" || die "invalid domain: $a"
+            [ ${#a} -le 253 ] || die "domain too long"
+            domains="$domains $a";;
+    esac
+done
+set -- $domains
+[ $# -ge 1 ] || die "no domain given"
+primary=$1
+
+case "$action" in
+    issue)
+        dargs=""
+        for d in "$@"; do dargs="$dargs -d $d"; done
+        if [ -n "$email" ]; then acct="--email $email"; else acct="--register-unsafely-without-email"; fi
+        # shellcheck disable=SC2086
+        certbot certonly --webroot -w "$ACME_ROOT" --cert-name "$primary" $dargs \
+            --non-interactive --agree-tos $acct --keep-until-expiring --expand \
+            --deploy-hook "systemctl reload nginx" >&2
+        ;;
+    info) [ $# -eq 1 ] || die "info takes one domain";;
+    *) die "unknown action $action";;
+esac
+
+live=/etc/letsencrypt/live/$primary
+[ -f "$live/fullchain.pem" ] || { echo "no certificate for $primary" >&2; exit 1; }
+echo "cert=$live/fullchain.pem"
+echo "key=$live/privkey.pem"
+echo "not_after=$(openssl x509 -enddate -noout -in "$live/fullchain.pem" | cut -d= -f2)"

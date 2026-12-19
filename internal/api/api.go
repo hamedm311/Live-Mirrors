@@ -29,6 +29,9 @@ type Deps struct {
 	Nginx   nginxconf.Settings
 	Version string
 	Log     *slog.Logger
+	// CertHelper issues/inspects Let's Encrypt certificates (see deploy/livemirror-cert).
+	CertHelper []string
+	CertEmail  string
 }
 
 type Server struct {
@@ -39,8 +42,15 @@ type Server struct {
 
 func New(d Deps) *Server { return &Server{Deps: d, started: time.Now()} }
 
+// Handler serves the API with the standard middleware.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	s.Register(mux)
+	return s.Middleware(mux)
+}
+
+// Register adds the API routes to mux.
+func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/health", s.health)
 	mux.HandleFunc("GET /api/v1/stats", s.stats)
 	mux.HandleFunc("GET /api/v1/mirrors", s.listMirrors)
@@ -61,10 +71,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/reconcile", s.reconcile)
 	mux.HandleFunc("GET /api/v1/disk", s.disk)
 	mux.HandleFunc("GET /api/v1/traffic", s.traffic)
-	return s.middleware(mux)
+	mux.HandleFunc("GET /api/v1/mirrors/{id}/certificate", s.certificateInfo)
+	mux.HandleFunc("POST /api/v1/mirrors/{id}/certificate", s.issueCertificate)
 }
 
-func (s *Server) middleware(next http.Handler) http.Handler {
+// Middleware recovers panics and bounds request bodies.
+func (s *Server) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if v := recover(); v != nil {
@@ -287,37 +299,40 @@ func (s *Server) updateMirror(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ctx := r.Context()
-	m, err := s.Store.GetMirror(ctx, r.PathValue("id"))
+	res, code, err := s.patchMirror(r.Context(), r.PathValue("id"), in)
 	if err != nil {
-		writeErr(w, statusFor(err), err)
+		writeErr(w, code, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// patchMirror applies in to a mirror: validate, test+reload nginx, persist.
+func (s *Server) patchMirror(ctx context.Context, id string, in MirrorInput) (*mutationResult, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, err := s.Store.GetMirror(ctx, id)
+	if err != nil {
+		return nil, statusFor(err), err
+	}
 	if in.ID != nil && *in.ID != m.ID {
-		writeErr(w, http.StatusBadRequest, errors.New("the id of a mirror can not be changed"))
-		return
+		return nil, http.StatusBadRequest, errors.New("the id of a mirror can not be changed")
 	}
 	oldRoot := m.Root
 	in.applyTo(&m)
 	if err := m.Normalize(); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
+		return nil, http.StatusBadRequest, err
 	}
 	all, err := s.Store.ListMirrors(ctx)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
+		return nil, http.StatusInternalServerError, err
 	}
 	if err := checkConflicts(m, all, m.ID); err != nil {
-		writeErr(w, http.StatusConflict, err)
-		return
+		return nil, http.StatusConflict, err
 	}
 	if m.Root != oldRoot {
 		if err := checkRoot(m.Root); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
+			return nil, http.StatusBadRequest, err
 		}
 	}
 	for i := range all {
@@ -327,20 +342,18 @@ func (s *Server) updateMirror(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.applyMirrors(ctx, all)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
-		return
+		return nil, http.StatusBadGateway, err
 	}
 	if err := s.Store.UpdateMirror(ctx, &m); err != nil {
 		s.resync(ctx)
-		writeErr(w, statusFor(err), err)
-		return
+		return nil, statusFor(err), err
 	}
 	_ = s.Queue.ReloadMirrors(ctx)
 	if in.affectsSchedule() {
 		go s.Queue.RecomputeChecks(context.WithoutCancel(ctx), m.ID)
 	}
 	s.Log.Info("mirror updated", "mirror", m.ID)
-	writeJSON(w, http.StatusOK, mutationResult{Mirror: &m, Nginx: res})
+	return &mutationResult{Mirror: &m, Nginx: res}, http.StatusOK, nil
 }
 
 func (s *Server) deleteMirror(w http.ResponseWriter, r *http.Request) {

@@ -21,10 +21,13 @@ RuntimeDirectoryMode=0755
 StateDirectory=livemirror
 StateDirectoryMode=0750
 
-# Hardening. sudo (nginx -t / reload) must keep working, so nothing that
-# implies NoNewPrivileges= (ProtectKernel*, LockPersonality, SystemCallFilter...).
+# Hardening. sudo (nginx -t / reload, certbot helper) must keep working, so
+# nothing that implies NoNewPrivileges= (ProtectKernel*, LockPersonality,
+# SystemCallFilter...). Programs started through sudo inherit this mount
+# namespace, so certbot needs /etc/letsencrypt writable here.
 ProtectSystem=full
 ReadWritePaths=/etc/nginx/livemirror
+ReadWritePaths=-/etc/letsencrypt
 PrivateTmp=true
 ProtectControlGroups=true
 

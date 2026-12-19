@@ -36,5 +36,18 @@
     "acme_root": "/var/www/livemirror-acme",
     "listen_http": ["80", "[::]:80"],
     "listen_https": ["443", "[::]:443"]
+  },
+  "panel": {
+    "listen": ":8686",
+    "tls": "self-signed",
+    "tls_cert": "",
+    "tls_key": "",
+    "allow": [],
+    "session_ttl": "168h",
+    "idle_timeout": "12h"
+  },
+  "certs": {
+    "helper": ["sudo", "-n", "/usr/local/libexec/livemirror/livemirror-cert"],
+    "email": ""
   }
 }

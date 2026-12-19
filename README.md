@@ -57,6 +57,32 @@
 - **لغو job:** در حال اجرا یا در صف. فایل نیمه‌کاره پاک می‌شود.
 - **مدیریت فایل‌ها:** لیست با مرتب‌سازی، حذف، refresh یا check فوری، و `reconcile` برای ایندکس کردن فایل‌هایی که از قبل روی دیسک هستند (مثلاً بعد از کپی یک میرور قدیمی).
 
+### فاز ۳: پنل وب
+- **آدرس:** `https://<IP-سرور>:8686/`. پنل به‌صورت پیش‌فرض با یک گواهی self-signed اجرا می‌شود که IPهای سرور را پوشش می‌دهد. مرورگر بار اول هشدار می‌دهد. برای اطمینان، اثر انگشت SHA-256 گواهی را با خروجی `livemirror panel status` مقایسه کنید.
+- **یک کاربر مدیر:**
+  - رمز با bcrypt (cost 12) ذخیره می‌شود.
+  - ورود دومرحله‌ای TOTP اختیاری است و با هر برنامه‌ی Authenticator کار می‌کند.
+  - بعد از ۵ تلاش ناموفق از یک IP، ورود از آن IP به مدت ۱۵ دقیقه قفل می‌شود.
+- **نشست‌ها:**
+  - کوکی `HttpOnly`، `Secure` و `SameSite=Strict` است و در دیتابیس فقط hash توکن ذخیره می‌شود.
+  - هر نشست ۷ روز اعتبار دارد و بعد از ۱۲ ساعت بیکاری منقضی می‌شود.
+  - لیست نشست‌ها قابل مشاهده است و می‌توان هر کدام را بست.
+- **امنیت درخواست‌ها:**
+  - برای درخواست‌های تغییردهنده، توکن CSRF و بررسی Origin لازم است.
+  - CSP سخت‌گیرانه اعمال می‌شود: هیچ اسکریپت یا استایل inline یا خارجی مجاز نیست و همه‌ی فایل‌ها داخل باینری هستند.
+  - با `panel.allow` می‌توانید دسترسی را به IP یا رنج مشخصی محدود کنید.
+- **صفحه‌ها:**
+  - **داشبورد زنده:** درصد تحویل از دیسک، ترافیک امروز، نمودار ۱۴ روزه، دانلودهای در جریان با پیشرفت و سرعت و دکمه‌ی لغو، فضای دیسک و آخرین خطاها.
+  - **میرورها:** ساخت و ویرایش همه‌ی تنظیمات، از جمله ویرایشگر قوانین، پیش‌نمایش کانفیگ nginx، حذف، دانلود پیشاپیش، و **صدور گواهی Let's Encrypt با یک کلیک**.
+  - **صف دانلود:** فیلتر، جستجو، تلاش دوباره و لغو.
+  - **فایل‌ها:** مرتب‌سازی، جستجو، و عملیات گروهی حذف، دانلود دوباره یا بازبینی فوری. همگام‌سازی با دیسک هم از همین صفحه انجام می‌شود.
+  - **رویدادها:** لاگ زنده‌ی سرویس.
+  - **گزارش ممیزی:** همه‌ی ورودها و تغییرات، همراه با IP.
+  - **تنظیمات:** تغییر رمز، 2FA، نشست‌ها و اطلاعات سیستم.
+- **صدور SSL:**
+  - daemon برای صدور گواهی فقط یک helper ریشه را از طریق sudo اجرا می‌کند: `/usr/local/libexec/livemirror/livemirror-cert`. این helper همه‌ی ورودی‌ها را اعتبارسنجی می‌کند و certbot را با webroot مشترک اجرا می‌کند.
+  - تمدید خودکار با certbot انجام می‌شود و hook آن nginx را reload می‌کند.
+
 ## نصب و ارتقا
 
 ```bash
@@ -68,7 +94,27 @@ sudo ./deploy/install.sh bin/livemirror
 
 - یوزر سیستمی `livemirror` را می‌سازد و عضو گروه `nginx` می‌کند.
 - باینری را در `/usr/local/bin/livemirror` نصب می‌کند.
-- فایل‌های `/etc/livemirror/config.json`، `/etc/sudoers.d/livemirror` (فقط `nginx -t` و `systemctl reload nginx`)، `/etc/nginx/conf.d/livemirror.conf` و سرویس systemd `livemirror` را نصب می‌کند.
+- فایل‌های `/etc/livemirror/config.json`، `/etc/sudoers.d/livemirror` (فقط `nginx -t`، `systemctl reload nginx` و helper گواهی)، `/etc/nginx/conf.d/livemirror.conf` و سرویس systemd `livemirror` را نصب می‌کند.
+- در نصب اول یک رمز تصادفی برای مدیر پنل (`admin`) می‌سازد، آن را چاپ می‌کند و در `/root/livemirror-panel-credentials.txt` هم ذخیره می‌کند. بعد از اولین ورود، رمز را عوض کنید و این فایل را پاک کنید.
+
+### پنل از خط فرمان
+
+```bash
+sudo livemirror panel status                 # آدرس، اثر انگشت گواهی، وضعیت 2FA و نشست‌ها
+sudo livemirror panel passwd [-user NAME]    # تعیین یا بازیابی رمز (همه‌ی نشست‌ها بسته می‌شوند)
+sudo livemirror panel totp-disable           # اگر گوشی گم شد
+sudo livemirror panel logout-all
+sudo livemirror mirror cert directadmin issue   # صدور گواهی از خط فرمان
+```
+
+بخش `panel` در کانفیگ:
+- `listen` (پیش‌فرض `:8686`).
+- `tls`: یکی از `self-signed`، `files` (همراه با `tls_cert` و `tls_key`) یا `off`.
+- `allow`: لیست IP یا CIDR.
+- `session_ttl` و `idle_timeout`.
+
+بخش `certs`:
+- `email`: ایمیل اختیاری برای Let's Encrypt.
 
 ## استفاده
 
@@ -107,7 +153,7 @@ sudo livemirror nginx apply -force
 
 ### SSL با certbot
 
-از webroot مشترک استفاده می‌شود، که مسیر `/.well-known/acme-challenge/` در همه‌ی میرورها به آن اشاره می‌کند:
+ساده‌ترین راه، دکمه‌ی «صدور گواهی» در صفحه‌ی میرور پنل یا دستور `livemirror mirror cert <id> issue` است. برای اجرای دستی، از webroot مشترک استفاده می‌شود، که مسیر `/.well-known/acme-challenge/` در همه‌ی میرورها به آن اشاره می‌کند:
 
 ```bash
 sudo certbot certonly --webroot -w /var/www/livemirror-acme -d directadmin.hostbaran.com
@@ -126,7 +172,9 @@ sudo livemirror mirror set directadmin -tls-cert ... -tls-key ...
 | `/etc/nginx/livemirror/sites/<id>.conf` | server block تولیدشده. **دستی ویرایش نکنید.** |
 | `/etc/nginx/conf.d/livemirror.conf` | log_format و map مشترک |
 | `/run/livemirror/notify.sock` | اعلان MISS از nginx به daemon (گروه nginx، ‎0660) |
-| `/run/livemirror/admin.sock` | API مدیریتی که CLI و پنل آینده از آن استفاده می‌کنند |
+| `/run/livemirror/admin.sock` | API مدیریتی برای CLI (فقط root و livemirror) |
+| `/var/lib/livemirror/panel-tls/` | گواهی self-signed پنل |
+| `/usr/local/libexec/livemirror/livemirror-cert` | helper صدور گواهی (اجرا با sudo) |
 | `<root>/.lm-tmp/` | دانلودهای نیمه‌کاره |
 | `/var/log/nginx/livemirror-<id>.{access,error}.log` | لاگ هر میرور. ستون `cache=HIT/MISS` را دارد. |
 | `journalctl -u livemirror` | لاگ JSON خود daemon |
@@ -148,6 +196,6 @@ make race     # همراه با race detector
 
 - [x] **فاز ۱:** هسته (nginx، صف، Worker، CLI، نصب)
 - [x] **فاز ۲:** بازبینی فایل‌های تغییرکرده، قوانین، سهمیه و LRU، حداقل فضای آزاد، پهنای باند، لغو job، آمار روزانه
-- [ ] **فاز ۳:** پنل وب روی IP:Port با ورود امن، داشبورد زنده، مدیریت میرورها، صف و فایل‌ها، و صدور SSL
+- [x] **فاز ۳:** پنل وب روی IP:Port با ورود امن، داشبورد زنده، مدیریت میرورها، صف و فایل‌ها، و صدور SSL
 - [ ] **فاز ۴:** مانیتورینگ و هشدار قابل تنظیم (تلگرام، ایمیل یا وب‌هوک) و Prometheus
 - [ ] **فاز ۵:** آماده‌سازی prod (SELinux، تست بار، مستندات انتقال)

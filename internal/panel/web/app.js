@@ -1,0 +1,1703 @@
+/* LiveMirror web panel. Vanilla JS, no dependencies.
+ * Every node is built with h()/svg(): no innerHTML, so names and paths that
+ * come from origins or users can never inject markup, and no inline styles
+ * (the CSP forbids them; sizes are set through the CSSOM). */
+'use strict';
+(() => {
+
+// ================================================================ DOM helpers
+
+const PROPS = new Set(['value', 'checked', 'disabled', 'selected', 'indeterminate', 'readOnly', 'multiple']);
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  setAttrs(el, attrs);
+  append(el, kids);
+  if (tag === 'select' && attrs && attrs.value !== undefined) el.value = attrs.value;
+  return el;
+}
+
+function svg(tag, attrs, ...kids) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  setAttrs(el, attrs);
+  append(el, kids);
+  return el;
+}
+
+function setAttrs(el, attrs) {
+  if (!attrs) return;
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'class') el.setAttribute('class', Array.isArray(v) ? v.filter(Boolean).join(' ') : v);
+    else if (k === 'text') el.textContent = v;
+    else if (k === 'css') Object.assign(el.style, v);
+    else if (k === 'ref') v(el);
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else if (PROPS.has(k)) el[k] = v;
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+}
+
+function append(el, kids) {
+  for (const k of kids.flat(Infinity)) {
+    if (k === null || k === undefined || k === false || k === '') continue;
+    el.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  }
+}
+
+function clear(el) { while (el.firstChild) el.firstChild.remove(); return el; }
+function replace(el, ...kids) { clear(el); append(el, kids); return el; }
+
+const ICONS = {
+  grid: 'M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z',
+  server: 'M4 3h16a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM4 13h16a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1zM7 7h.01M7 17h.01',
+  download: 'M12 3v12M7 10l5 5 5-5M5 21h14',
+  folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  activity: 'M22 12h-4l-3 9L9 3l-3 9H2',
+  shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z',
+  sliders: 'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6',
+  logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
+  plus: 'M12 5v14M5 12h14',
+  refresh: 'M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5',
+  trash: 'M3 6h18M8 6V4h8v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6',
+  edit: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z',
+  x: 'M18 6 6 18M6 6l12 12',
+  eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+  lock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4',
+  moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z',
+  sun: 'M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4',
+  auto: 'M12 3a9 9 0 1 0 0 18zM12 3a9 9 0 0 1 0 18',
+  menu: 'M3 6h18M3 12h18M3 18h18',
+  check: 'M20 6 9 17l-5-5',
+  zap: 'M13 2 3 14h9l-1 8 10-12h-9z',
+  disk: 'M22 12H2M5.5 5h13l3.5 7v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6zM6 16h.01M10 16h.01',
+  table: 'M3 3h18v18H3zM3 9h18M3 15h18M9 3v18',
+  scan: 'M3 7V3h4M17 3h4v4M21 17v4h-4M7 21H3v-4M7 12h10',
+  external: 'M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6',
+  copy: 'M9 9h12v12H9zM5 15H3V3h12v2',
+  key: 'M21 2l-2 2M15.5 7.5l3 3L22 7l-3-3M11.4 11.6a5.5 5.5 0 1 1-7.8 7.8 5.5 5.5 0 0 1 7.8-7.8zM11.4 11.6 19 4',
+  clock: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 6v6l4 2',
+};
+
+function icon(name) {
+  return svg('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2,
+    'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' },
+  svg('path', { d: ICONS[name] || '' }));
+}
+
+function btn(label, opts = {}) {
+  const cls = ['btn', opts.kind, opts.size, !label && 'icon'];
+  return h('button', { type: opts.type || 'button', class: cls, onclick: opts.onclick, disabled: opts.disabled,
+    title: opts.title, 'aria-label': opts.title || null },
+  opts.icon && icon(opts.icon), label);
+}
+
+// Runs an async action while showing a spinner in the button.
+async function busy(button, fn) {
+  if (button.disabled) return;
+  const saved = [...button.childNodes];
+  button.disabled = true;
+  replace(button, h('span', { class: 'spinner', 'aria-hidden': 'true' }), saved.filter(n => n.nodeType === 3));
+  try { return await fn(); } finally { button.disabled = false; replace(button, saved); }
+}
+
+// ================================================================ formatting
+
+// Numbers inside Persian text use Persian digits; technical values (sizes,
+// rates, IPs, paths, versions) stay Latin and are bidi-isolated so "24.8 MiB"
+// never flips to "MiB 24.8" inside right-to-left text.
+const nf = new Intl.NumberFormat('fa-IR');
+const pf = new Intl.NumberFormat('fa-IR', { style: 'percent', maximumFractionDigits: 1 });
+const rtf = new Intl.RelativeTimeFormat('fa', { numeric: 'auto' });
+const LRI = '\u2066', PDI = '\u2069';
+
+function fmtNum(n) { return nf.format(n || 0); }
+
+function ltr(s) { return LRI + s + PDI; }
+
+function fmtBytes(n, digits = 1) {
+  n = Number(n) || 0;
+  if (n < 1024) return ltr(n + ' B');
+  const units = ['KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+  let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < units.length - 1);
+  return ltr(n.toFixed(n >= 100 ? 0 : digits) + ' ' + units[i]);
+}
+
+function fmtRate(bps) { return bps > 0 ? ltr(fmtBytes(bps) + '/s') : '—'; }
+
+function fmtPct(x) { return pf.format(x >= 0.995 && x < 1 ? 0.99 : x); }
+
+function toDate(v) { return v instanceof Date ? v : new Date(v); }
+function validDate(v) { const d = toDate(v); return v && !isNaN(d) && d.getFullYear() > 1971; }
+
+function fmtDate(v) {
+  if (!validDate(v)) return '—';
+  return toDate(v).toLocaleString('fa-IR', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function fmtTime(v) {
+  return validDate(v) ? toDate(v).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—';
+}
+
+function fmtRel(v) {
+  if (!validDate(v)) return '—';
+  const s = (toDate(v).getTime() - Date.now()) / 1000;
+  const a = Math.abs(s);
+  if (a < 45) return s < 0 ? 'لحظاتی پیش' : 'چند لحظه دیگر';
+  if (a < 3600) return rtf.format(Math.round(s / 60), 'minute');
+  if (a < 86400) return rtf.format(Math.round(s / 3600), 'hour');
+  if (a < 86400 * 30) return rtf.format(Math.round(s / 86400), 'day');
+  if (a < 86400 * 365) return rtf.format(Math.round(s / (86400 * 30)), 'month');
+  return rtf.format(Math.round(s / (86400 * 365)), 'year');
+}
+
+function timeEl(v) {
+  return h('time', { datetime: validDate(v) ? toDate(v).toISOString() : null, title: fmtDate(v), class: 'nowrap' }, fmtRel(v));
+}
+
+function fmtSeconds(sec, maxParts = 2) {
+  sec = Math.max(0, Math.round(sec));
+  const parts = [[86400, 'روز'], [3600, 'ساعت'], [60, 'دقیقه'], [1, 'ثانیه']];
+  const out = [];
+  for (const [n, w] of parts) {
+    if (sec >= n || (n === 1 && !out.length)) {
+      out.push(fmtNum(Math.floor(sec / n)) + ' ' + w);
+      sec %= n;
+    }
+    if (out.length === maxParts) break;
+  }
+  return out.join(' و ');
+}
+
+// parseSize mirrors units.ParseSize: "0", "1048576", "512K", "1.5G" (base 1024).
+function parseSize(s) {
+  s = String(s ?? '').trim().replace(/\s+/g, '');
+  if (s === '' || s === '0') return 0;
+  const m = /^(\d+(?:\.\d+)?)([KMGTP])?(?:I?B)?$/i.exec(s);
+  if (!m) return NaN;
+  const mul = { '': 1, K: 1024, M: 1024 ** 2, G: 1024 ** 3, T: 1024 ** 4, P: 1024 ** 5 }[(m[2] || '').toUpperCase()];
+  return Math.round(parseFloat(m[1]) * mul);
+}
+
+function sizeText(n) {
+  n = Number(n) || 0;
+  if (!n) return '0';
+  for (const [u, m] of [['T', 1024 ** 4], ['G', 1024 ** 3], ['M', 1024 ** 2], ['K', 1024]]) {
+    if (n >= m && (n % m === 0 || (n / m) * 10 % 1 === 0)) return String(n / m) + u;
+  }
+  return String(n);
+}
+
+const STATUS = {
+  queued: ['در صف', 'info'],
+  running: ['در حال دانلود', 'accent running'],
+  done: ['کامل', 'good'],
+  failed: ['ناموفق', 'bad'],
+};
+const REASON = { miss: 'درخواست کاربر', manual: 'دستی', refresh: 'به‌روزرسانی' };
+const OUTCOME = {
+  created: 'به صف اضافه شد', requeued: 'دوباره در صف', already_queued: 'از قبل در صف',
+  suppressed: 'اخیراً ناموفق (رد شد)', exists: 'از قبل روی دیسک', excluded: 'مشمول قانون عدم ذخیره',
+  deleted: 'حذف شد', check_scheduled: 'بازبینی زمان‌بندی شد',
+};
+
+function statusBadge(st) {
+  const [label, cls] = STATUS[st] || [st, ''];
+  return h('span', { class: ['badge', cls] }, label);
+}
+
+function countBy(list, key) {
+  const out = {};
+  for (const x of list) { const k = key(x); out[k] = (out[k] || 0) + 1; }
+  return out;
+}
+
+function outcomeSummary(results) {
+  const errs = results.filter(r => r.error);
+  const ok = countBy(results.filter(r => !r.error), r => r.outcome || 'ok');
+  const parts = Object.entries(ok).map(([k, n]) => `${OUTCOME[k] || k}: ${fmtNum(n)}`);
+  if (errs.length) parts.push(`خطا: ${fmtNum(errs.length)}`);
+  return { text: parts.join(' · ') || 'انجام شد', errors: errs };
+}
+
+// ================================================================ API
+
+class ApiError extends Error {
+  constructor(status, message, detail, body) {
+    super(message);
+    this.status = status;
+    this.detail = detail || '';
+    this.body = body;
+  }
+}
+
+const ERR_FA = [
+  [/^unauthorized$/, 'نشست شما به پایان رسیده است؛ دوباره وارد شوید'],
+  [/^csrf check failed/, 'بررسی امنیتی درخواست ناموفق بود؛ صفحه را دوباره بارگذاری کنید'],
+  [/^too many failed logins, try again in (\d+) minutes/, (m) => `به دلیل تلاش‌های ناموفق زیاد، ورود تا ${m[1]} دقیقه دیگر مسدود است`],
+  [/^invalid username, password or code$/, 'نام کاربری، رمز عبور یا کد نادرست است'],
+  [/^two-factor code required$/, 'کد ورود دومرحله‌ای را وارد کنید'],
+  [/^panel admin is not configured/, 'حساب مدیر هنوز تنظیم نشده است. روی سرور اجرا کنید: sudo livemirror panel passwd'],
+  [/^current password is wrong$/, 'رمز فعلی نادرست است'],
+  [/^password is wrong$/, 'رمز عبور نادرست است'],
+  [/^password must be at least (\d+) characters$/, (m) => `رمز عبور باید دست‌کم ${m[1]} نویسه باشد`],
+  [/^password must be at most 72 bytes$/, 'رمز عبور بیش از حد طولانی است'],
+  [/^the code is not valid/, 'کد معتبر نیست؛ ساعت گوشی را بررسی کنید'],
+  [/^start the setup first$/, 'ابتدا راه‌اندازی را شروع کنید'],
+  [/^nginx (\w+) failed, previous configuration restored$/, 'آزمون/بارگذاری nginx ناموفق بود و پیکربندی قبلی بازگردانده شد'],
+  [/^certbot failed/, 'صدور گواهی با certbot ناموفق بود'],
+  [/^forbidden$/, 'دسترسی از این نشانی مجاز نیست'],
+];
+
+function translateError(msg) {
+  for (const [re, fa] of ERR_FA) {
+    const m = re.exec(msg || '');
+    if (m) return typeof fa === 'function' ? fa(m) : fa;
+  }
+  return null;
+}
+
+function csrfToken() {
+  const m = /(?:^|;\s*)lm_csrf=([^;]+)/.exec(document.cookie);
+  return m ? decodeURIComponent(m[1]) : '';
+}
+
+async function api(method, path, body, opts = {}) {
+  const init = { method, credentials: 'same-origin', headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken() } };
+  if (body !== undefined) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch('/api/v1' + path, init);
+  } catch (e) {
+    setOnline(false);
+    throw new ApiError(0, 'ارتباط با سرور برقرار نشد');
+  }
+  setOnline(true);
+  const isJSON = (res.headers.get('content-type') || '').includes('json');
+  const data = isJSON ? await res.json().catch(() => null) : await res.text();
+  if (!res.ok) {
+    const raw = (data && data.error) || (typeof data === 'string' && data.trim()) || res.statusText;
+    if (res.status === 401 && !opts.auth) sessionExpired();
+    throw new ApiError(res.status, raw, data && data.detail, data);
+  }
+  return data;
+}
+
+const GET = (p, o) => api('GET', p, undefined, o);
+const POST = (p, b, o) => api('POST', p, b, o);
+const qs = (o) => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(o)) if (v !== '' && v !== null && v !== undefined) p.set(k, v);
+  const s = p.toString();
+  return s ? '?' + s : '';
+};
+
+// ================================================================ toasts & dialogs
+
+function toast(msg, opts = {}) {
+  const box = document.getElementById('toasts');
+  const t = h('div', { class: ['toast', opts.error && 'error'], role: opts.error ? 'alert' : 'status' },
+    msg, opts.detail && h('span', { class: 'detail' }, opts.detail));
+  box.append(t);
+  setTimeout(() => t.remove(), opts.error ? 9000 : 4000);
+}
+
+function showError(err, title = 'عملیات ناموفق بود') {
+  if (!(err instanceof ApiError)) { console.error(err); err = new ApiError(0, String(err && err.message || err)); }
+  if (err.status === 401) return;
+  const fa = translateError(err.message);
+  if (err.detail && err.detail.length > 160) {
+    dialog({ title, wide: true, body: [
+      h('p', { class: 'alert bad' }, fa || err.message),
+      h('pre', { class: 'code wrap' }, err.detail),
+    ] });
+    return;
+  }
+  toast(fa || title, { error: true, detail: [fa ? '' : err.message, err.detail].filter(Boolean).join(' — ') || null });
+}
+
+function dialog({ title, body, wide, actions }) {
+  return new Promise((resolve) => {
+    const dlg = h('dialog', { class: ['modal', wide && 'wide'], 'aria-label': title });
+    const close = (v) => { dlg.close(); dlg.remove(); resolve(v); };
+    const foot = actions || [btn('بستن', { onclick: () => close(false) })];
+    append(dlg, [
+      h('div', { class: 'modal-head' }, h('h3', null, title), h('span', { class: 'spacer' }),
+        btn('', { icon: 'x', kind: 'ghost', size: 'sm', title: 'بستن', onclick: () => close(false) })),
+      h('div', { class: 'modal-body' }, body),
+      h('div', { class: 'modal-foot' }, typeof foot === 'function' ? foot(close) : foot),
+    ]);
+    dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(false); });
+    document.body.append(dlg);
+    dlg.showModal();
+  });
+}
+
+function confirmDialog({ title, body, ok = 'تأیید', danger = false }) {
+  return dialog({ title, body: typeof body === 'string' ? h('p', null, body) : body, actions: (close) => [
+    btn(ok, { kind: danger ? 'danger solid' : 'primary', onclick: () => close(true) }),
+    btn('انصراف', { onclick: () => close(false) }),
+  ] });
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('کپی شد');
+  } catch {
+    const ta = h('textarea', { class: 'sr-only' });
+    ta.value = text;
+    document.body.append(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    toast('کپی شد');
+  }
+}
+
+// ================================================================ app state, theme, router
+
+const state = { me: null, mirrors: [], online: true, failed: 0 };
+let current = null; // active page context
+
+const THEMES = ['auto', 'light', 'dark'];
+const THEME_LABEL = { auto: 'پوسته: خودکار', light: 'پوسته: روشن', dark: 'پوسته: تیره' };
+const THEME_ICON = { auto: 'auto', light: 'sun', dark: 'moon' };
+function theme() { return localStorage.getItem('lm_theme') || 'auto'; }
+function applyTheme() {
+  const t = theme();
+  if (t === 'auto') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.setAttribute('data-theme', t);
+}
+applyTheme();
+
+function setOnline(on) {
+  if (state.online === on) return;
+  state.online = on;
+  const dot = document.querySelector('.live-dot');
+  if (dot) dot.classList.toggle('off', !on);
+  const txt = document.getElementById('live-text');
+  if (txt) txt.textContent = on ? 'متصل' : 'قطع ارتباط';
+}
+
+const NAV = [
+  { path: '/', label: 'داشبورد', icon: 'grid' },
+  { path: '/mirrors', label: 'میرورها', icon: 'server' },
+  { path: '/jobs', label: 'صف دانلود', icon: 'download', count: true },
+  { path: '/files', label: 'فایل‌ها', icon: 'folder' },
+  { sep: true },
+  { path: '/events', label: 'رویدادها', icon: 'activity' },
+  { path: '/audit', label: 'گزارش ممیزی', icon: 'shield' },
+  { path: '/settings', label: 'تنظیمات', icon: 'sliders' },
+];
+
+const ROUTES = [
+  [/^\/$/, () => pageDashboard, '/'],
+  [/^\/mirrors$/, () => pageMirrors, '/mirrors'],
+  [/^\/mirrors\/new$/, () => pageMirrorEdit, '/mirrors'],
+  [/^\/mirrors\/([^/]+)$/, () => pageMirrorEdit, '/mirrors'],
+  [/^\/jobs$/, () => pageJobs, '/jobs'],
+  [/^\/files$/, () => pageFiles, '/files'],
+  [/^\/events$/, () => pageEvents, '/events'],
+  [/^\/audit$/, () => pageAudit, '/audit'],
+  [/^\/settings$/, () => pageSettings, '/settings'],
+];
+
+function parseHash() {
+  const raw = location.hash.replace(/^#/, '') || '/';
+  const [path, query] = raw.split('?');
+  return { path: path || '/', query: new URLSearchParams(query || '') };
+}
+
+function go(path, query) {
+  const q = query ? qs(query) : '';
+  const target = '#' + path + q;
+  if (location.hash === target) route(); else location.hash = target;
+}
+
+// setQuery updates the URL of the current page without re-rendering it.
+function setQuery(query) {
+  const { path } = parseHash();
+  history.replaceState(null, '', '#' + path + qs(query));
+}
+
+function route() {
+  if (!state.me) return;
+  if (current) current.dispose();
+  const { path, query } = parseHash();
+  let match = null;
+  for (const [re, page, nav] of ROUTES) {
+    const m = re.exec(path);
+    if (m) { match = { page: page(), params: m.slice(1).map(decodeURIComponent), nav }; break; }
+  }
+  if (!match) { go('/'); return; }
+  document.querySelectorAll('.nav a').forEach(a => {
+    if (a.dataset.path === match.nav) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+  document.querySelector('.shell')?.classList.remove('nav-open');
+  const el = clear(document.getElementById('page'));
+  const ctx = makeContext(el, match.params, query);
+  current = ctx;
+  window.scrollTo(0, 0);
+  Promise.resolve(match.page(ctx)).catch((e) => {
+    if (!ctx.alive) return;
+    if (e instanceof ApiError && e.status === 401) return;
+    replace(el, h('div', { class: 'alert bad' }, 'بارگذاری صفحه ناموفق بود: ', translateError(e.message) || e.message));
+  });
+}
+
+function makeContext(el, params, query) {
+  const cleanups = [];
+  const ctx = {
+    el, params, query, alive: true,
+    onDispose(fn) { cleanups.push(fn); },
+    dispose() { ctx.alive = false; cleanups.forEach(fn => { try { fn(); } catch { /* ignore */ } }); },
+    title(t) {
+      const top = document.getElementById('top-title');
+      if (top) top.textContent = t;
+      document.title = t + ' · LiveMirror';
+    },
+    // poll runs fn now and then every ms while the page is open; hidden tabs pause.
+    poll(fn, ms) {
+      let timer = null;
+      const tick = async () => {
+        if (!ctx.alive) return;
+        if (!document.hidden) {
+          try { await fn(); } catch (e) { if (!(e instanceof ApiError) || e.status !== 401) console.warn(e); }
+        }
+        if (ctx.alive) timer = setTimeout(tick, ms);
+      };
+      tick();
+      ctx.onDispose(() => clearTimeout(timer));
+      return { now() { clearTimeout(timer); tick(); } };
+    },
+  };
+  return ctx;
+}
+
+function sessionExpired() {
+  if (!state.me) return;
+  state.me = null;
+  if (current) current.dispose();
+  current = null;
+  renderLogin('نشست شما به پایان رسیده است؛ دوباره وارد شوید.');
+}
+
+async function loadMirrors() {
+  state.mirrors = await GET('/mirrors');
+  return state.mirrors;
+}
+
+function debounce(fn, ms) {
+  let t;
+  return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+}
+
+// ================================================================ login
+
+function renderLogin(notice) {
+  const app = document.getElementById('app');
+  app.className = '';
+  app.removeAttribute('aria-busy');
+  let msg, userIn, passIn, codeField, codeIn, submit;
+  const form = h('form', { novalidate: true, onsubmit: async (e) => {
+    e.preventDefault();
+    msg.className = 'hidden';
+    await busy(submit, async () => {
+      try {
+        await POST('/auth/login', { username: userIn.value.trim(), password: passIn.value, code: codeIn.value.trim() }, { auth: true });
+        await boot();
+      } catch (err) {
+        const needCode = err.body && err.body.totp_required;
+        if (needCode && codeField.classList.contains('hidden')) {
+          codeField.classList.remove('hidden');
+          codeIn.focus();
+          msg.className = 'alert';
+          msg.textContent = 'ورود دومرحله‌ای فعال است؛ کد ۶ رقمی برنامه احراز هویت را وارد کنید.';
+          return;
+        }
+        msg.className = 'alert bad';
+        msg.textContent = translateError(err.message) || err.message;
+        if (needCode) { codeIn.value = ''; codeIn.focus(); } else passIn.select();
+      }
+    });
+  } },
+  msg = h('div', { class: notice ? 'alert warn' : 'hidden', role: 'alert' }, notice || ''),
+  h('label', { class: 'field' }, h('span', null, 'نام کاربری'),
+    userIn = h('input', { class: 'input ltr', name: 'username', autocomplete: 'username', required: true, autofocus: true, spellcheck: 'false' })),
+  h('label', { class: 'field' }, h('span', null, 'رمز عبور'),
+    passIn = h('input', { class: 'input ltr', type: 'password', name: 'password', autocomplete: 'current-password', required: true })),
+  codeField = h('label', { class: 'field hidden' }, h('span', null, 'کد ورود دومرحله‌ای'),
+    codeIn = h('input', { class: 'input ltr', name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 6, pattern: '[0-9]*' })),
+  submit = btn('ورود', { kind: 'primary', type: 'submit' }));
+
+  replace(app, h('div', { class: 'login-wrap' }, h('div', { class: 'login-card' },
+    brand(),
+    h('h1', null, 'ورود به پنل مدیریت'),
+    h('p', { class: 'muted small' }, 'میرور هوشمند فایل با کش تدریجی'),
+    form)));
+  document.title = 'ورود · LiveMirror';
+  userIn.focus();
+}
+
+function brand() {
+  return h('div', { class: 'brand' },
+    svg('svg', { class: 'brand-mark', viewBox: '0 0 32 32', 'aria-hidden': 'true' },
+      svg('rect', { width: 32, height: 32, rx: 8, fill: '#4f46e5' }),
+      svg('path', { d: 'M9 11h14M9 16h14M9 21h9', stroke: '#fff', 'stroke-width': 2.6, 'stroke-linecap': 'round' }),
+      svg('circle', { cx: 23, cy: 21, r: 2.6, fill: '#34d399' })),
+    h('div', null, h('b', null, 'LiveMirror'), h('small', null, 'پنل مدیریت میرور')));
+}
+
+// ================================================================ shell
+
+function renderShell() {
+  const app = document.getElementById('app');
+  app.className = '';
+  app.removeAttribute('aria-busy');
+  let shell, themeBtn;
+  const nav = h('nav', { class: 'nav', 'aria-label': 'منوی اصلی' }, NAV.map(n => n.sep
+    ? h('div', { class: 'nav-sep', role: 'separator' })
+    : h('a', { href: '#' + n.path, 'data-path': n.path }, icon(n.icon), n.label,
+      n.count && h('span', { class: 'count hidden', id: 'nav-failed', title: 'دانلودهای ناموفق' }))));
+
+  const updateThemeBtn = () => {
+    replace(themeBtn, icon(THEME_ICON[theme()]));
+    themeBtn.title = THEME_LABEL[theme()];
+    themeBtn.setAttribute('aria-label', THEME_LABEL[theme()]);
+  };
+  themeBtn = btn('', { icon: 'auto', kind: 'ghost', onclick: () => {
+    const t = THEMES[(THEMES.indexOf(theme()) + 1) % THEMES.length];
+    localStorage.setItem('lm_theme', t);
+    applyTheme();
+    updateThemeBtn();
+    if (current && current.onTheme) current.onTheme();
+  } });
+  updateThemeBtn();
+
+  shell = h('div', { class: 'shell' },
+    h('aside', { class: 'sidebar' }, brand(), nav,
+      h('div', { class: 'sidebar-foot' },
+        h('div', null, h('span', { class: 'live-dot', 'aria-hidden': 'true' }), h('span', { id: 'live-text' }, 'متصل')),
+        h('div', { class: 'ltr' }, 'v' + (state.me.version || '')))),
+    h('div', { class: 'main' },
+      h('header', { class: 'topbar' },
+        btn('', { icon: 'menu', kind: 'ghost', title: 'منو', onclick: () => shell.classList.toggle('nav-open') }),
+        h('h1', { id: 'top-title' }, ''),
+        h('span', { class: 'spacer' }),
+        themeBtn,
+        h('a', { href: '#/settings', class: 'btn ghost', title: 'حساب کاربری' }, icon('key'), h('span', { class: 'ltr' }, state.me.user)),
+        btn('خروج', { icon: 'logout', kind: 'ghost', onclick: logout })),
+      h('main', { class: 'content', id: 'page', tabindex: '-1' })));
+  shell.querySelector('.topbar .btn').classList.add('menu-btn');
+  replace(app, shell);
+}
+
+async function logout() {
+  try { await POST('/auth/logout'); } catch { /* ignore */ }
+  state.me = null;
+  if (current) current.dispose();
+  current = null;
+  location.hash = '';
+  renderLogin();
+}
+
+// Background status for the sidebar: connectivity and failed-job count.
+let statusTimer = null;
+function startStatusPoll() {
+  clearTimeout(statusTimer);
+  const tick = async () => {
+    if (!state.me) return;
+    if (!document.hidden) {
+      try {
+        const live = await GET('/live');
+        updateFailedBadge(live.jobs && live.jobs.failed);
+      } catch { /* shown via setOnline */ }
+    }
+    statusTimer = setTimeout(tick, 15000);
+  };
+  tick();
+}
+
+function updateFailedBadge(n) {
+  state.failed = n || 0;
+  const el = document.getElementById('nav-failed');
+  if (!el) return;
+  el.textContent = fmtNum(state.failed);
+  el.classList.toggle('hidden', !state.failed);
+}
+
+async function boot() {
+  try {
+    state.me = await GET('/auth/me', { auth: true });
+  } catch (e) {
+    if (e.status === 401 || e.status === 403) { renderLogin(e.status === 403 ? translateError(e.message) : ''); return; }
+    replace(document.getElementById('app'), h('div', { class: 'login-wrap' },
+      h('div', { class: 'alert bad' }, 'ارتباط با سرور برقرار نشد. ', btn('تلاش دوباره', { size: 'sm', onclick: boot }))));
+    return;
+  }
+  renderShell();
+  startStatusPoll();
+  route();
+}
+
+window.addEventListener('hashchange', route);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && state.me) startStatusPoll(); });
+
+// ================================================================ small builders
+
+function card(title, opts, ...body) {
+  opts = opts || {};
+  return h('section', { class: ['card', opts.class] },
+    title && h('div', { class: 'card-head' }, h('h3', null, title), opts.sub && h('span', { class: 'sub' }, opts.sub),
+      h('span', { class: 'spacer' }), opts.actions),
+    opts.toolbar,
+    h('div', { class: ['card-body', opts.flush && 'flush'] }, body));
+}
+
+function table(cols, rows, empty = 'موردی یافت نشد') {
+  if (!rows.length) return h('div', { class: 'empty' }, empty);
+  return h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+    h('thead', null, h('tr', null, cols.map(c => h('th', { scope: 'col', class: c.cls }, c.label)))),
+    h('tbody', null, rows)));
+}
+
+function field(label, input, hint, opts = {}) {
+  return h('label', { class: ['field', opts.full && 'full'] }, h('span', null, label), input,
+    hint && h('span', { class: 'hint' }, hint));
+}
+
+function pager(total, offset, limit, onPage) {
+  const from = total ? offset + 1 : 0;
+  const to = Math.min(offset + limit, total);
+  return h('div', { class: 'pager' },
+    h('span', null, `${fmtNum(from)}–${fmtNum(to)} از ${fmtNum(total)}`),
+    h('span', { class: 'spacer' }),
+    btn('قبلی', { size: 'sm', disabled: offset <= 0, onclick: () => onPage(Math.max(0, offset - limit)) }),
+    btn('بعدی', { size: 'sm', disabled: to >= total, onclick: () => onPage(offset + limit) }));
+}
+
+function mirrorSelect(value, onchange, allLabel) {
+  const sel = h('select', { class: 'input sm', 'aria-label': 'میرور', value: value || '', onchange: () => onchange(sel.value) },
+    allLabel && h('option', { value: '' }, allLabel),
+    state.mirrors.map(m => h('option', { value: m.id, selected: m.id === value }, m.id)));
+  return sel;
+}
+
+function progressBar(done, total) {
+  const bar = h('i');
+  const wrap = h('div', { class: ['progress', !(total > 0) && 'indet'], role: 'progressbar',
+    'aria-valuemin': 0, 'aria-valuemax': 100 }, bar);
+  if (total > 0) {
+    const p = Math.min(100, (done / total) * 100);
+    bar.style.width = p.toFixed(1) + '%';
+    wrap.setAttribute('aria-valuenow', p.toFixed(0));
+  }
+  return wrap;
+}
+
+function mirrorURL(m, path) {
+  if (!m || !m.domains || !m.domains.length) return null;
+  return (m.tls_cert ? 'https://' : 'http://') + m.domains[0] + path;
+}
+
+// ================================================================ chart
+
+// Stacked daily bars: series 1 = served from disk, series 2 = fetched from origin.
+function trafficChart(days) {
+  const wrap = h('div', { class: 'chart' });
+  const tip = h('div', { class: 'tooltip hidden', role: 'status' });
+  let width = 0;
+
+  const draw = () => {
+    const W = Math.max(280, Math.floor(wrap.clientWidth || 600));
+    if (W === width) return;
+    width = W;
+    const H = 240, ml = 64, mr = 8, mt = 12, mb = 28;
+    const pw = W - ml - mr, ph = H - mt - mb;
+    const totals = days.map(d => d.a + d.b);
+    const { max, ticks, unit } = niceBytesScale(Math.max(...totals, 0));
+    const y = v => mt + ph - (v / max) * ph;
+    const band = pw / days.length;
+    const bw = Math.max(4, Math.min(28, band * 0.6));
+    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img',
+      'aria-label': 'نمودار ترافیک روزانه: تحویل از دیسک و دریافت از مبدأ' });
+
+    const axis = svg('g', { class: 'axis' });
+    for (const t of ticks) {
+      root.append(svg('line', { class: t === 0 ? 'baseline' : 'gridline', x1: ml, x2: W - mr, y1: y(t), y2: y(t) }));
+      axis.append(svg('text', { x: ml - 8, y: y(t) + 4, 'text-anchor': 'end' }, t === 0 ? '0' : fmtTick(t, unit)));
+    }
+    const every = band >= 46 ? 1 : band >= 24 ? 2 : 3;
+    days.forEach((d, i) => {
+      if ((days.length - 1 - i) % every) return;
+      axis.append(svg('text', { x: ml + band * i + band / 2, y: H - 8, 'text-anchor': 'middle' }, shortDay(d.day)));
+    });
+    root.append(axis);
+
+    const hover = svg('rect', { class: 'hover-band', y: mt, height: ph, width: band, x: 0, rx: 4 });
+    root.append(hover);
+
+    days.forEach((d, i) => {
+      const x = ml + band * i + (band - bw) / 2;
+      const gap = d.a > 0 && d.b > 0 ? 2 : 0;
+      const ha = d.a > 0 ? Math.max(1, y(0) - y(d.a)) : 0;
+      const hb = d.b > 0 ? Math.max(1, y(0) - y(d.b)) : 0;
+      if (ha) root.append(svg('path', { class: 's1', d: barPath(x, y(0) - ha, bw, ha, hb ? 0 : 4) }));
+      if (hb) root.append(svg('path', { class: 's2', d: barPath(x, y(0) - ha - gap - hb, bw, hb, 4) }));
+    });
+
+    days.forEach((d, i) => {
+      const hit = svg('rect', { class: 'hit', x: ml + band * i, y: mt, width: band, height: ph + mb, tabindex: 0,
+        'aria-label': `${longDay(d.day)}: از دیسک ${fmtBytes(d.a)}، از مبدأ ${fmtBytes(d.b)}` });
+      const show = () => {
+        hover.setAttribute('x', ml + band * i);
+        hover.classList.add('on');
+        replace(tip,
+          h('div', { class: 't-title' }, longDay(d.day)),
+          h('div', { class: 't-row' }, h('i', { class: 's1' }), 'از دیسک', h('b', null, fmtBytes(d.a))),
+          h('div', { class: 't-row faint' }, h('span', null, `${fmtNum(d.hits)} درخواست`)),
+          h('div', { class: 't-row' }, h('i', { class: 's2' }), 'از مبدأ', h('b', null, fmtBytes(d.b))),
+          h('div', { class: 't-row faint' }, h('span', null, `${fmtNum(d.misses)} درخواست`)),
+          h('div', { class: 't-row' }, 'مجموع', h('b', null, fmtBytes(d.a + d.b))));
+        tip.classList.remove('hidden');
+        const cx = ml + band * i + band / 2;
+        const tw = tip.offsetWidth;
+        let left = cx + 14;
+        if (left + tw > W) left = cx - 14 - tw;
+        tip.style.left = Math.max(0, left) + 'px';
+        tip.style.top = mt + 'px';
+      };
+      const hide = () => { hover.classList.remove('on'); tip.classList.add('hidden'); };
+      hit.addEventListener('mouseenter', show);
+      hit.addEventListener('focus', show);
+      hit.addEventListener('mouseleave', hide);
+      hit.addEventListener('blur', hide);
+      root.append(hit);
+    });
+    replace(wrap, root, tip);
+  };
+
+  const ro = new ResizeObserver(() => draw());
+  ro.observe(wrap);
+  wrap.redraw = () => { width = 0; draw(); };
+  wrap.dispose = () => ro.disconnect();
+  return wrap;
+}
+
+function barPath(x, y, w, hgt, r) {
+  r = Math.min(r, w / 2, hgt);
+  if (r <= 0) return `M${x},${y}h${w}v${hgt}h${-w}z`;
+  return `M${x},${y + hgt}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + hgt}z`;
+}
+
+function niceBytesScale(maxVal) {
+  if (!(maxVal > 0)) return { max: 1024 * 1024, ticks: [0, 256 * 1024, 512 * 1024, 768 * 1024, 1024 * 1024], unit: 1024 };
+  let unit = 1;
+  while (maxVal / unit >= 1024 && unit < 1024 ** 5) unit *= 1024;
+  const v = maxVal / unit;
+  const raw = v / 4;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map(s => s * mag).find(s => s >= raw);
+  const top = Math.ceil(v / step) * step;
+  const ticks = [];
+  for (let t = 0; t <= top + step / 2; t += step) ticks.push(t * unit);
+  return { max: top * unit, ticks, unit };
+}
+
+function fmtTick(v, unit) {
+  const names = { 1: 'B', 1024: 'KiB', [1024 ** 2]: 'MiB', [1024 ** 3]: 'GiB', [1024 ** 4]: 'TiB', [1024 ** 5]: 'PiB' };
+  const n = v / unit;
+  return (Number.isInteger(n) ? n : n.toFixed(1)) + ' ' + names[unit];
+}
+
+function dayDate(day) { const [y, m, d] = day.split('-').map(Number); return new Date(y, m - 1, d); }
+function shortDay(day) { return dayDate(day).toLocaleDateString('fa-IR', { day: 'numeric', month: 'short' }); }
+function longDay(day) { return dayDate(day).toLocaleDateString('fa-IR', { weekday: 'long', day: 'numeric', month: 'long' }); }
+function isoDay(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+
+function dailySeries(rows, n) {
+  const by = {};
+  let last = isoDay(new Date());
+  for (const r of rows) {
+    const d = by[r.day] || (by[r.day] = { day: r.day, a: 0, b: 0, hits: 0, misses: 0 });
+    d.a += r.hit_bytes; d.b += r.miss_bytes; d.hits += r.hits; d.misses += r.misses;
+    if (r.day > last) last = r.day;
+  }
+  const out = [];
+  const end = dayDate(last);
+  for (let i = n - 1; i >= 0; i--) {
+    const d = new Date(end); d.setDate(end.getDate() - i);
+    const k = isoDay(d);
+    out.push(by[k] || { day: k, a: 0, b: 0, hits: 0, misses: 0 });
+  }
+  return out;
+}
+
+// ================================================================ dashboard
+
+async function pageDashboard(ctx) {
+  ctx.title('داشبورد');
+  await loadMirrors();
+  const kpiBox = h('div', { class: 'kpis' });
+  const chartBody = h('div');
+  const activeBody = h('div');
+  const diskBody = h('div');
+  const failBody = h('div');
+  let showTable = false;
+  let lastDays = [];
+  let chart = null;
+
+  const tableBtn = btn('نمایش جدول', { size: 'sm', icon: 'table', onclick: () => {
+    showTable = !showTable;
+    tableBtn.lastChild.textContent = showTable ? 'نمایش نمودار' : 'نمایش جدول';
+    renderChart();
+  } });
+
+  replace(ctx.el,
+    kpiBox,
+    h('div', { class: 'grid grid-main' },
+      card('ترافیک ۱۴ روز اخیر', { sub: 'حجم تحویل‌شده به کاربران', actions: tableBtn }, chartBody),
+      card('فضای دیسک', { flush: false }, diskBody)),
+    h('div', { class: 'grid grid-main', css: { marginTop: '16px' } },
+      card('دانلودهای در جریان', { sub: 'به‌روزرسانی زنده', flush: true }, activeBody),
+      card('آخرین خطاها', { flush: true, actions: h('a', { href: '#/jobs?status=failed', class: 'btn sm ghost' }, 'همه') }, failBody)));
+
+  const renderChart = () => {
+    if (chart) chart.dispose();
+    chart = null;
+    const legend = h('div', { class: 'legend', css: { marginBottom: '10px' } },
+      h('span', null, h('i', { class: 's1' }), 'تحویل از دیسک (HIT)'),
+      h('span', null, h('i', { class: 's2' }), 'دریافت از مبدأ (MISS)'));
+    if (showTable) {
+      replace(chartBody, table(
+        [{ label: 'روز' }, { label: 'از دیسک', cls: 'num' }, { label: 'درخواست', cls: 'num' }, { label: 'از مبدأ', cls: 'num' }, { label: 'درخواست', cls: 'num' }],
+        lastDays.slice().reverse().map(d => h('tr', null, h('td', null, longDay(d.day)),
+          h('td', { class: 'num' }, fmtBytes(d.a)), h('td', { class: 'num' }, fmtNum(d.hits)),
+          h('td', { class: 'num' }, fmtBytes(d.b)), h('td', { class: 'num' }, fmtNum(d.misses))))));
+      return;
+    }
+    chart = trafficChart(lastDays);
+    const empty = lastDays.every(d => !d.a && !d.b);
+    replace(chartBody, legend, chart, empty && h('p', { class: 'faint small' }, 'هنوز ترافیکی ثبت نشده است.'));
+  };
+  ctx.onTheme = () => chart && chart.redraw();
+  ctx.onDispose(() => chart && chart.dispose());
+
+  let live = null, stats = null, disk = [], traffic = [];
+
+  const renderKPIs = () => {
+    const sum = (k) => lastDays.reduce((s, d) => s + d[k], 0);
+    const hitB = sum('a'), missB = sum('b');
+    const today = lastDays[lastDays.length - 1] || { a: 0, b: 0, hits: 0, misses: 0 };
+    let files = 0, filesBytes = 0;
+    for (const s of Object.values((stats && stats.mirrors) || {})) { files += s.files; filesBytes += s.files_bytes; }
+    const jobs = (live && live.jobs) || {};
+    const c = (live && live.counters) || {};
+    replace(kpiBox,
+      kpi('تحویل از دیسک', hitB + missB ? fmtPct(hitB / (hitB + missB)) : '—', `${fmtBytes(hitB)} از ${fmtBytes(hitB + missB)} در ۱۴ روز`),
+      kpi('ترافیک امروز', fmtBytes(today.a + today.b), `${fmtNum(today.hits)} HIT · ${fmtNum(today.misses)} MISS`),
+      kpi('دانلود فعال', fmtNum(live ? live.active.length : 0), `${fmtNum(jobs.queued || 0)} در صف · ${fmtNum(jobs.failed || 0)} ناموفق`),
+      kpi('فایل‌های ذخیره‌شده', fmtBytes(filesBytes), `${fmtNum(files)} فایل در ${fmtNum(state.mirrors.length)} میرور`),
+      kpi('از راه‌اندازی سرویس', live ? fmtSeconds(live.uptime_seconds, 1) : '—',
+        `${fmtBytes(c.bytes_fetched || 0)} دریافت · ${fmtNum(c.completed || 0)} دانلود کامل`));
+  };
+
+  // Active downloads: rows are updated in place so buttons stay clickable.
+  const rows = new Map();
+  let activeTable = null, activeTbody = null;
+  const renderActive = () => {
+    const list = (live && live.active) || [];
+    if (!list.length) {
+      rows.clear();
+      activeTable = null;
+      replace(activeBody, h('div', { class: 'empty' }, 'در حال حاضر دانلودی در جریان نیست.'));
+      return;
+    }
+    if (!activeTable) {
+      activeTbody = h('tbody');
+      activeTable = h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+        h('thead', null, h('tr', null, ['فایل', 'پیشرفت', 'سرعت', 'زمان باقی‌مانده', ''].map((l, i) =>
+          h('th', { scope: 'col', class: i === 2 || i === 3 ? 'num' : null }, l)))), activeTbody));
+      replace(activeBody, activeTable);
+    }
+    const seen = new Set();
+    for (const j of list) {
+      seen.add(j.job_id);
+      let r = rows.get(j.job_id);
+      if (!r) {
+        r = {};
+        r.tr = h('tr', null,
+          h('td', { class: 'path' }, h('span', { class: 'chip' }, j.mirror_id), ' ', j.path,
+            j.reason !== 'miss' && h('span', { class: 'faint small' }, ' (' + (REASON[j.reason] || j.reason) + ')')),
+          r.prog = h('td'),
+          r.speed = h('td', { class: 'num' }),
+          r.eta = h('td', { class: 'num' }),
+          h('td', { class: 'actions' }, btn('', { icon: 'x', size: 'sm', kind: 'ghost', title: 'لغو دانلود', onclick: (e) =>
+            busy(e.currentTarget, async () => {
+              try { await POST(`/jobs/${j.job_id}/cancel`); toast('دانلود لغو شد'); poller.now(); } catch (err) { showError(err); }
+            }) })));
+        rows.set(j.job_id, r);
+        activeTbody.append(r.tr);
+      }
+      const pct = j.bytes_total > 0 ? ` ${fmtPct(j.bytes_done / j.bytes_total)}` : '';
+      replace(r.prog, progressBar(j.bytes_done, j.bytes_total),
+        h('span', { class: 'faint small' }, `${fmtBytes(j.bytes_done)}${j.bytes_total > 0 ? ' / ' + fmtBytes(j.bytes_total) : ''}${pct}`));
+      r.speed.textContent = fmtRate(j.speed_bps);
+      r.eta.textContent = j.bytes_total > 0 && j.speed_bps > 0 ? fmtSeconds((j.bytes_total - j.bytes_done) / j.speed_bps) : '—';
+    }
+    for (const [id, r] of rows) if (!seen.has(id)) { r.tr.remove(); rows.delete(id); }
+  };
+
+  const renderDisk = () => {
+    if (!disk.length) { replace(diskBody, h('div', { class: 'empty' }, 'میروری تعریف نشده است.')); return; }
+    replace(diskBody, disk.map(d => {
+      const quota = d.quota_bytes > 0;
+      const frac = quota ? d.used_bytes / d.quota_bytes : (d.fs_total ? (d.fs_total - d.fs_free) / d.fs_total : 0);
+      const bar = progressBar(frac, 1);
+      bar.classList.toggle('warn', frac >= 0.85 && frac < 0.95);
+      bar.classList.toggle('bad', frac >= 0.95);
+      return h('div', { class: 'meter' },
+        h('div', { class: 'meter-top' }, h('b', null, d.mirror_id),
+          h('span', { class: 'val' }, quota ? `${fmtBytes(d.used_bytes)} از سهمیه ${fmtBytes(d.quota_bytes)}` : `${fmtBytes(d.used_bytes)} · بدون سهمیه`)),
+        bar,
+        h('div', { class: 'sub' }, quota ? '' : 'نوار: میزان پر بودن دیسک سیستم · ',
+          `آزاد: ${fmtBytes(d.fs_free)} از ${fmtBytes(d.fs_total)} · حداقل رزرو: ${fmtBytes(d.fs_reserve)}`));
+    }));
+  };
+
+  const renderFails = (jobs) => {
+    replace(failBody, table([{ label: 'فایل' }, { label: '' }], jobs.map(j => h('tr', null,
+      h('td', { class: 'path' }, h('span', { class: 'chip' }, j.mirror_id), ' ', j.path,
+        h('span', { class: 'err-text' }, j.last_error || ''), h('span', { class: 'faint small' }, fmtRel(j.updated_at))),
+      h('td', { class: 'actions' }, btn('', { icon: 'refresh', size: 'sm', kind: 'ghost', title: 'تلاش دوباره', onclick: (e) =>
+        busy(e.currentTarget, async () => {
+          try { await POST(`/jobs/${j.id}/retry`); toast('دوباره در صف قرار گرفت'); slow.now(); } catch (err) { showError(err); }
+        }) })))), 'خطایی ثبت نشده است.'));
+  };
+
+  const poller = ctx.poll(async () => {
+    live = await GET('/live');
+    if (!ctx.alive) return;
+    updateFailedBadge(live.jobs && live.jobs.failed);
+    renderActive();
+    renderKPIs();
+  }, 1500);
+
+  const slow = ctx.poll(async () => {
+    const [t, s, d, f] = await Promise.all([GET('/traffic?days=14'), GET('/stats'), GET('/disk'), GET('/jobs?status=failed&limit=6')]);
+    if (!ctx.alive) return;
+    traffic = t; stats = s; disk = d;
+    const next = dailySeries(traffic, 14);
+    const changed = JSON.stringify(next) !== JSON.stringify(lastDays);
+    lastDays = next;
+    if (changed) renderChart();
+    renderDisk();
+    renderFails(f.jobs || []);
+    renderKPIs();
+  }, 20000);
+}
+
+function kpi(label, value, foot) {
+  return h('div', { class: 'card kpi' }, h('div', { class: 'label' }, label), h('div', { class: 'value' }, value),
+    foot && h('div', { class: 'foot' }, foot));
+}
+
+// ================================================================ mirrors
+
+async function pageMirrors(ctx) {
+  ctx.title('میرورها');
+  const body = h('div');
+  const applyBtn = btn('اعمال دوباره پیکربندی nginx', { icon: 'zap', onclick: () => busy(applyBtn, async () => {
+    try {
+      const res = await POST('/nginx/apply', { force: true });
+      nginxResultDialog('پیکربندی nginx اعمال شد', res);
+    } catch (e) { showError(e); }
+  }) });
+  replace(ctx.el,
+    h('div', { class: 'page-head' },
+      h('div', null, h('h2', null, 'میرورها'), h('p', null, 'هر میرور یک یا چند دامنه را به یک مبدأ متصل می‌کند؛ فایل‌ها در اولین درخواست ذخیره می‌شوند.')),
+      h('span', { class: 'spacer' }), applyBtn,
+      h('a', { href: '#/mirrors/new', class: 'btn primary' }, icon('plus'), 'میرور جدید')),
+    body);
+
+  const render = async () => {
+    const list = await loadMirrors();
+    if (!ctx.alive) return;
+    if (!list.length) {
+      replace(body, card(null, {}, h('div', { class: 'empty' }, 'هنوز میروری ساخته نشده است. ',
+        h('a', { href: '#/mirrors/new' }, 'اولین میرور را بسازید'))));
+      return;
+    }
+    replace(body, card(null, { flush: true }, table(
+      [{ label: 'شناسه' }, { label: 'دامنه‌ها' }, { label: 'مبدأ' }, { label: 'وضعیت' }, { label: 'فایل‌ها', cls: 'num' },
+        { label: 'صف', cls: 'num' }, { label: '' }],
+      list.map(m => {
+        const st = m.stats || { jobs: {}, files: 0, files_bytes: 0 };
+        const j = st.jobs || {};
+        return h('tr', null,
+          h('td', null, h('a', { href: '#/mirrors/' + encodeURIComponent(m.id) }, h('b', null, m.id))),
+          h('td', null, m.domains.map(d => h('div', null, h('span', { class: 'chip' }, d)))),
+          h('td', null, h('span', { class: 'ltr small' }, m.origin), h('div', { class: 'faint small ltr' }, m.root)),
+          h('td', null, h('div', { class: 'row' },
+            m.enabled ? h('span', { class: 'badge good' }, 'فعال') : h('span', { class: 'badge' }, 'غیرفعال'),
+            m.tls_cert ? h('span', { class: 'badge info' }, 'HTTPS') : h('span', { class: 'badge plain' }, 'HTTP'))),
+          h('td', { class: 'num' }, fmtNum(st.files), h('div', { class: 'faint small' }, fmtBytes(st.files_bytes))),
+          h('td', { class: 'num' }, `${fmtNum((j.queued || 0) + (j.running || 0))}`,
+            j.failed ? h('div', { class: 'small' }, h('a', { href: '#/jobs?status=failed&mirror=' + encodeURIComponent(m.id) },
+              `${fmtNum(j.failed)} ناموفق`)) : null),
+          h('td', { class: 'actions' },
+            h('a', { href: '#/files?mirror=' + encodeURIComponent(m.id), class: 'btn sm ghost', title: 'فایل‌ها' }, icon('folder')),
+            h('a', { href: '#/mirrors/' + encodeURIComponent(m.id), class: 'btn sm' }, icon('edit'), 'ویرایش')));
+      }))));
+  };
+  await render();
+}
+
+function nginxResultDialog(title, res) {
+  if (!res) { toast(title); return; }
+  dialog({ title, wide: !!res.test_output, body: [
+    h('dl', { class: 'kv' },
+      h('dt', null, 'تغییر کرد؟'), h('dd', null, res.changed ? 'بله، nginx بارگذاری مجدد شد' : 'خیر، پیکربندی از قبل به‌روز بود'),
+      h('dt', null, 'فایل‌ها'), h('dd', null, (res.files || []).map(f => h('div', { class: 'ltr mono' }, f))),
+      res.backup && [h('dt', null, 'نسخهٔ پشتیبان'), h('dd', { class: 'ltr mono' }, res.backup)]),
+    res.test_output && h('pre', { class: 'code wrap', css: { marginTop: '14px' } }, res.test_output),
+  ] });
+}
+
+function durationText(v) { return v === undefined || v === null || v === '' ? '' : String(v); }
+
+async function pageMirrorEdit(ctx) {
+  const id = ctx.params[0];
+  const isNew = !id;
+  ctx.title(isNew ? 'میرور جدید' : 'ویرایش میرور ' + id);
+  let m = { id: '', domains: [], origin: 'https://', root: '', enabled: true, max_concurrency: 0, max_file_size: 0,
+    tls_cert: '', tls_key: '', revalidate_after: '24h', max_disk_bytes: 0, max_bandwidth: 0, rules: [] };
+  if (!isNew) m = await GET('/mirrors/' + encodeURIComponent(id));
+  if (!ctx.alive) return;
+
+  const inp = (name, value, attrs = {}) => h('input', Object.assign({ class: 'input', name, value: value ?? '' }, attrs));
+  const f = {
+    id: inp('id', m.id, { class: 'input ltr', disabled: !isNew, required: true, placeholder: 'directadmin', pattern: '[a-z0-9][a-z0-9_-]*', spellcheck: 'false' }),
+    domains: inp('domains', (m.domains || []).join(' '), { class: 'input ltr', required: true, placeholder: 'mirror.example.com', spellcheck: 'false' }),
+    origin: inp('origin', m.origin, { class: 'input ltr', required: true, placeholder: 'https://files.example.com', spellcheck: 'false' }),
+    root: inp('root', m.root, { class: 'input ltr', required: true, placeholder: '/mnt/mirror', spellcheck: 'false' }),
+    enabled: h('input', { type: 'checkbox', checked: m.enabled }),
+    concurrency: inp('max_concurrency', m.max_concurrency || 0, { class: 'input ltr', type: 'number', min: 0, max: 64 }),
+    maxFile: inp('max_file_size', sizeText(m.max_file_size), { class: 'input ltr', placeholder: '0' }),
+    quota: inp('max_disk_bytes', sizeText(m.max_disk_bytes), { class: 'input ltr', placeholder: '0' }),
+    bw: inp('max_bandwidth', sizeText(m.max_bandwidth), { class: 'input ltr', placeholder: '0' }),
+    reval: inp('revalidate_after', durationText(m.revalidate_after), { class: 'input ltr', placeholder: '24h' }),
+    cert: inp('tls_cert', m.tls_cert, { class: 'input ltr', placeholder: '/etc/letsencrypt/live/…/fullchain.pem', spellcheck: 'false' }),
+    key: inp('tls_key', m.tls_key, { class: 'input ltr', placeholder: '/etc/letsencrypt/live/…/privkey.pem', spellcheck: 'false' }),
+  };
+
+  // ---- rules editor
+  const rulesBox = h('div', { class: 'rules' });
+  const ruleRows = [];
+  const addRule = (r = { match: '', revalidate: '6h' }) => {
+    const match = h('input', { class: 'input ltr sm', value: r.match || '', placeholder: '*.txt  یا  /path/  یا  /a/*/b', 'aria-label': 'الگو', spellcheck: 'false' });
+    const action = h('select', { class: 'input sm', 'aria-label': 'عمل' },
+      h('option', { value: 'revalidate', selected: !r.no_store }, 'بازبینی هر'),
+      h('option', { value: 'nostore', selected: !!r.no_store }, 'ذخیره نشود'));
+    const dur = h('input', { class: 'input ltr sm', value: r.no_store ? '' : durationText(r.revalidate || '6h'), placeholder: '6h', 'aria-label': 'مدت' });
+    const sync = () => { dur.disabled = action.value === 'nostore'; };
+    action.addEventListener('change', sync);
+    sync();
+    const row = { match, action, dur };
+    row.el = h('div', { class: 'rule-row' }, match, action, dur,
+      btn('', { icon: 'trash', size: 'sm', kind: 'ghost', title: 'حذف قانون', onclick: () => {
+        ruleRows.splice(ruleRows.indexOf(row), 1); row.el.remove(); emptyRules();
+      } }));
+    ruleRows.push(row);
+    rulesBox.append(row.el);
+    emptyRules();
+  };
+  const rulesEmpty = h('p', { class: 'faint small' }, 'قانونی تعریف نشده؛ همهٔ فایل‌ها ذخیره و طبق تنظیم بالا بازبینی می‌شوند.');
+  const emptyRules = () => rulesEmpty.classList.toggle('hidden', ruleRows.length > 0);
+  (m.rules || []).forEach(addRule);
+  emptyRules();
+
+  const collect = () => {
+    const errs = [];
+    const size = (el, label) => {
+      const v = parseSize(el.value);
+      el.setAttribute('aria-invalid', isNaN(v) ? 'true' : 'false');
+      if (isNaN(v)) errs.push(`${label} نامعتبر است (نمونه: 500M، 2G، 0)`);
+      return v;
+    };
+    const body = {
+      domains: f.domains.value.split(/[\s,]+/).map(s => s.trim().toLowerCase()).filter(Boolean),
+      origin: f.origin.value.trim(),
+      root: f.root.value.trim(),
+      enabled: f.enabled.checked,
+      max_concurrency: parseInt(f.concurrency.value, 10) || 0,
+      max_file_size: size(f.maxFile, 'حداکثر حجم فایل'),
+      max_disk_bytes: size(f.quota, 'سهمیهٔ دیسک'),
+      max_bandwidth: size(f.bw, 'محدودیت پهنای باند'),
+      revalidate_after: f.reval.value.trim() || '0',
+      tls_cert: f.cert.value.trim(),
+      tls_key: f.key.value.trim(),
+      rules: ruleRows.filter(r => r.match.value.trim()).map(r => r.action.value === 'nostore'
+        ? { match: r.match.value.trim(), no_store: true }
+        : { match: r.match.value.trim(), revalidate: r.dur.value.trim() || '0' }),
+    };
+    if (isNew) body.id = f.id.value.trim();
+    if (!!body.tls_cert !== !!body.tls_key) errs.push('مسیر گواهی و کلید باید با هم وارد شوند');
+    return { body, errs };
+  };
+
+  const formErr = h('div', { class: 'hidden', role: 'alert' });
+  const saveBtn = btn(isNew ? 'ساخت میرور' : 'ذخیرهٔ تغییرات', { kind: 'primary', type: 'submit', icon: 'check' });
+  const form = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => {
+    e.preventDefault();
+    const { body, errs } = collect();
+    formErr.className = 'hidden';
+    if (errs.length) { formErr.className = 'alert bad'; formErr.textContent = errs.join(' · '); return; }
+    busy(saveBtn, async () => {
+      try {
+        const res = isNew ? await POST('/mirrors', body) : await api('PATCH', '/mirrors/' + encodeURIComponent(id), body);
+        toast(isNew ? 'میرور ساخته شد' : 'تغییرات ذخیره شد', { detail: res.nginx && res.nginx.changed ? 'پیکربندی nginx به‌روز و بارگذاری شد' : null });
+        await loadMirrors();
+        if (isNew) go('/mirrors/' + encodeURIComponent(body.id)); else route();
+      } catch (err) {
+        formErr.className = 'alert bad';
+        formErr.textContent = translateError(err.message) || err.message;
+        if (err.detail) showError(err);
+      }
+    });
+  } },
+  card('مشخصات اصلی', {},
+    h('div', { class: 'form-grid' },
+      field('شناسه', f.id, isNew ? 'حروف کوچک لاتین، عدد، - و _؛ بعداً قابل تغییر نیست.' : 'شناسه قابل تغییر نیست.'),
+      field('دامنه‌ها', f.domains, 'با فاصله جدا کنید. رکورد DNS باید به همین سرور اشاره کند.'),
+      field('آدرس مبدأ', f.origin, 'فایل‌ها با همان مسیر از این آدرس دریافت می‌شوند.'),
+      field('پوشهٔ ذخیره‌سازی', f.root, isNew ? 'پوشه باید وجود داشته باشد و متعلق به کاربر livemirror باشد (یا با CLI بسازید).' : null),
+      h('div', { class: 'full' }, h('label', { class: 'check' }, f.enabled, 'میرور فعال باشد')))),
+  card('محدودیت‌ها و تازه‌سازی', {},
+    h('div', { class: 'form-grid' },
+      field('بازبینی فایل‌ها هر', f.reval, 'پس از این مدت، تغییر فایل در مبدأ بررسی می‌شود (مثل 12h، 7d؛ 0 = هرگز).'),
+      field('دانلود همزمان', f.concurrency, '0 = پیش‌فرض سراسری.'),
+      field('حداکثر حجم هر فایل', f.maxFile, 'فایل‌های بزرگ‌تر فقط پروکسی می‌شوند (0 = نامحدود).'),
+      field('سهمیهٔ دیسک', f.quota, 'با پر شدن، کم‌استفاده‌ترین فایل‌ها حذف می‌شوند (0 = نامحدود).'),
+      field('پهنای باند دانلود از مبدأ (بر ثانیه)', f.bw, 'مثل 10M (0 = نامحدود). سرعت کاربران محدود نمی‌شود.'))),
+  card('قوانین مسیر', { sub: 'اولین قانون منطبق اعمال می‌شود', actions: btn('افزودن قانون', { size: 'sm', icon: 'plus', onclick: () => addRule() }) },
+    rulesBox, rulesEmpty,
+    h('p', { class: 'faint small', css: { marginBottom: 0 } },
+      'الگوها: ', h('code', null, '*.txt'), ' (نام فایل)، ', h('code', null, '/services/'), ' (پیشوند مسیر)، ',
+      h('code', null, '/a/*/b.tar.gz'), ' (الگوی کامل مسیر).')),
+  card('HTTPS', { sub: 'گواهی Let\'s Encrypt یا مسیر گواهی دلخواه' },
+    h('div', { class: 'form-grid' },
+      field('فایل گواهی (fullchain)', f.cert),
+      field('فایل کلید خصوصی', f.key)),
+    !isNew && certSection(m, f)),
+  formErr,
+  h('div', { class: 'form-actions' }, saveBtn,
+    h('a', { href: '#/mirrors', class: 'btn' }, 'بازگشت'),
+    h('span', { class: 'spacer' }),
+    !isNew && btn('پیش‌نمایش پیکربندی nginx', { icon: 'eye', onclick: (e) => busy(e.currentTarget, async () => {
+      try {
+        const text = await GET('/mirrors/' + encodeURIComponent(id) + '/nginx');
+        dialog({ title: 'پیکربندی nginx · ' + id, wide: true, body: h('pre', { class: 'code' }, text),
+          actions: (close) => [btn('کپی', { icon: 'copy', onclick: () => copyText(text) }), btn('بستن', { onclick: () => close() })] });
+      } catch (err) { showError(err); }
+    }) }),
+    !isNew && btn('حذف میرور', { icon: 'trash', kind: 'danger', onclick: async () => {
+      const ok = await confirmDialog({ title: 'حذف میرور ' + id, danger: true, ok: 'حذف شود',
+        body: [h('p', null, 'پیکربندی nginx این میرور حذف می‌شود و دامنه‌های آن دیگر سرویس داده نمی‌شوند.'),
+          h('p', { class: 'muted' }, 'فایل‌های روی دیسک (', h('span', { class: 'ltr mono' }, m.root), ') حذف نمی‌شوند.')] });
+      if (!ok) return;
+      try {
+        await api('DELETE', '/mirrors/' + encodeURIComponent(id));
+        toast('میرور حذف شد');
+        await loadMirrors();
+        go('/mirrors');
+      } catch (err) { showError(err); }
+    } })));
+
+  replace(ctx.el,
+    h('div', { class: 'page-head' },
+      h('div', null, h('h2', null, isNew ? 'میرور جدید' : m.id),
+        !isNew && h('p', null, m.domains.map(d => h('span', { class: 'chip' }, d)), ' ← ', h('span', { class: 'ltr' }, m.origin))),
+      h('span', { class: 'spacer' }),
+      !isNew && h('a', { class: 'btn', href: '#/files?mirror=' + encodeURIComponent(m.id) }, icon('folder'), 'فایل‌ها'),
+      !isNew && h('a', { class: 'btn', href: '#/jobs?mirror=' + encodeURIComponent(m.id) }, icon('download'), 'صف')),
+    h('div', { class: 'stack' }, form, !isNew && prefetchCard(m)));
+  if (isNew) f.id.focus();
+}
+
+function certSection(m, f) {
+  const box = h('div', { class: 'stack', css: { marginTop: '16px' } });
+  const info = h('div', null, h('span', { class: 'spinner' }), ' در حال بررسی گواهی…');
+  const issueBtn = btn('صدور / تمدید گواهی Let\'s Encrypt', { icon: 'lock', kind: 'primary', onclick: async () => {
+    const ok = await confirmDialog({ title: 'صدور گواهی SSL', ok: 'صدور گواهی',
+      body: [h('p', null, 'برای این دامنه‌ها از Let\'s Encrypt گواهی گرفته و HTTPS فعال می‌شود:'),
+        h('p', null, m.domains.map(d => h('span', { class: 'chip' }, d + ' '))),
+        h('p', { class: 'muted small' }, 'پیش‌نیاز: رکورد DNS همهٔ دامنه‌ها به این سرور اشاره کند و پورت 80 از اینترنت باز باشد. اگر گواهی معتبر موجود باشد، همان استفاده می‌شود. این کار ممکن است تا یک دقیقه طول بکشد.')] });
+    if (!ok) return;
+    await busy(issueBtn, async () => {
+      try {
+        const res = await POST('/mirrors/' + encodeURIComponent(m.id) + '/certificate');
+        toast('گواهی صادر و HTTPS فعال شد');
+        if (res.certificate) { f.cert.value = res.certificate.cert; f.key.value = res.certificate.key; }
+        showCert(res.certificate);
+      } catch (err) { showError(err, 'صدور گواهی ناموفق بود'); }
+    });
+  } });
+  const showCert = (c) => {
+    if (!c) { replace(info, h('span', { class: 'muted' }, 'هنوز گواهی Let\'s Encrypt برای این میرور صادر نشده است.')); return; }
+    const days = c.days_left;
+    replace(info, h('dl', { class: 'kv' },
+      h('dt', null, 'وضعیت'), h('dd', null, h('span', { class: ['badge', days > 20 ? 'good' : days > 0 ? 'warn' : 'bad'] },
+        days > 0 ? `معتبر · ${fmtNum(days)} روز باقی‌مانده` : 'منقضی شده'),
+      ' ', c.in_use ? h('span', { class: 'badge info' }, 'در حال استفاده') : h('span', { class: 'badge warn' }, 'هنوز روی میرور تنظیم نشده')),
+      h('dt', null, 'انقضا'), h('dd', null, fmtDate(c.not_after)),
+      h('dt', null, 'گواهی'), h('dd', { class: 'ltr mono' }, c.cert),
+      h('dt', null, 'تمدید'), h('dd', { class: 'muted small' }, 'certbot گواهی را خودکار تمدید و nginx را بارگذاری مجدد می‌کند.')));
+  };
+  GET('/mirrors/' + encodeURIComponent(m.id) + '/certificate')
+    .then(r => showCert(r.exists ? r.certificate : null))
+    .catch(e => replace(info, h('span', { class: 'err-text' }, translateError(e.message) || e.message)));
+  append(box, [h('div', { class: 'section-title' }, 'گواهی Let\'s Encrypt'), info, h('div', null, issueBtn)]);
+  return box;
+}
+
+function prefetchCard(m) {
+  const ta = h('textarea', { class: 'input ltr', rows: 5, placeholder: '/services/ioncube_14.4.0/ioncube_loaders_lin_x86-64.tar.gz', spellcheck: 'false', 'aria-label': 'مسیرها' });
+  const force = h('input', { type: 'checkbox' });
+  const go_ = btn('افزودن به صف', { icon: 'download', kind: 'primary', onclick: () => {
+    const paths = ta.value.split('\n').map(s => s.trim()).filter(Boolean)
+      .map(p => { try { const u = new URL(p); return u.pathname; } catch { return p.startsWith('/') ? p : '/' + p; } });
+    if (!paths.length) { ta.focus(); return; }
+    busy(go_, async () => {
+      try {
+        const res = await POST('/mirrors/' + encodeURIComponent(m.id) + '/prefetch', { paths, force: force.checked });
+        const s = outcomeSummary(res);
+        toast('درخواست ثبت شد', { detail: s.text });
+        if (s.errors.length) showError(new ApiError(400, 'برخی مسیرها رد شدند', s.errors.map(e => `${e.path}: ${e.error}`).join('\n')));
+        ta.value = '';
+      } catch (err) { showError(err); }
+    });
+  } });
+  return card('دانلود پیشاپیش', { sub: 'فایل‌ها قبل از اولین درخواست کاربر روی دیسک قرار می‌گیرند' },
+    h('div', { class: 'stack' },
+      field('مسیرها یا نشانی‌های کامل (هر خط یکی)', ta),
+      h('div', { class: 'row' }, h('label', { class: 'check' }, force, 'حتی اگر فایل موجود است یا اخیراً ناموفق بوده'),
+        h('span', { class: 'spacer' }), go_)));
+}
+
+// ================================================================ jobs
+
+async function pageJobs(ctx) {
+  ctx.title('صف دانلود');
+  await loadMirrors();
+  const limit = 50;
+  const st = {
+    mirror: ctx.query.get('mirror') || '', status: ctx.query.get('status') || '', q: ctx.query.get('q') || '',
+    offset: parseInt(ctx.query.get('offset'), 10) || 0,
+  };
+  const body = h('div');
+  const statusSel = h('select', { class: 'input sm', 'aria-label': 'وضعیت', onchange: () => { st.status = statusSel.value; st.offset = 0; refresh(); } },
+    h('option', { value: '' }, 'همهٔ وضعیت‌ها'),
+    Object.entries(STATUS).map(([k, [l]]) => h('option', { value: k, selected: st.status === k }, l)));
+  const search = h('input', { class: 'input sm search ltr', type: 'search', placeholder: 'جستجوی مسیر…', value: st.q, 'aria-label': 'جستجو',
+    oninput: debounce(() => { st.q = search.value.trim(); st.offset = 0; refresh(); }, 300) });
+  const auto = h('input', { type: 'checkbox', checked: true });
+  const toolbar = h('div', { class: 'toolbar' },
+    mirrorSelect(st.mirror, (v) => { st.mirror = v; st.offset = 0; refresh(); }, 'همهٔ میرورها'),
+    statusSel, search, h('span', { class: 'spacer' }),
+    h('label', { class: 'check small' }, auto, 'به‌روزرسانی خودکار'),
+    btn('', { icon: 'refresh', size: 'sm', title: 'به‌روزرسانی', onclick: () => refresh() }));
+
+  replace(ctx.el,
+    h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'صف دانلود'),
+      h('p', null, 'هر فایل یک ردیف دارد؛ درخواست‌های تکراری در همان ردیف شمرده می‌شوند.'))),
+    card(null, { flush: true, toolbar }, body));
+
+  const render = (data) => {
+    const rows = data.jobs.map(j => {
+      const canCancel = j.status === 'queued' || j.status === 'running';
+      return h('tr', null,
+        h('td', { class: 'num faint' }, j.id),
+        h('td', null, h('span', { class: 'chip' }, j.mirror_id)),
+        h('td', { class: 'path' }, j.path,
+          j.last_error && h('span', { class: 'err-text' },
+            (j.http_status && !j.last_error.includes(String(j.http_status)) ? `HTTP ${j.http_status} · ` : '') + j.last_error),
+          j.status === 'queued' && j.next_attempt_at && validDate(j.next_attempt_at) && new Date(j.next_attempt_at) > Date.now()
+            && h('span', { class: 'faint small' }, 'تلاش بعدی ' + fmtRel(j.next_attempt_at))),
+        h('td', null, statusBadge(j.status)),
+        h('td', { class: 'small' }, REASON[j.reason] || j.reason, j.attempts > 1 && h('div', { class: 'faint' }, `${fmtNum(j.attempts)} تلاش`)),
+        h('td', { class: 'num' }, j.status === 'running'
+          ? h('div', null, progressBar(j.bytes_done, j.bytes_total), h('span', { class: 'faint small' }, fmtBytes(j.bytes_done)))
+          : (j.bytes_total > 0 ? fmtBytes(j.bytes_total) : '—')),
+        h('td', { class: 'num' }, fmtNum(j.miss_count)),
+        h('td', null, timeEl(j.updated_at)),
+        h('td', { class: 'actions' },
+          canCancel && btn('', { icon: 'x', size: 'sm', kind: 'ghost', title: 'لغو', onclick: (e) => busy(e.currentTarget, async () => {
+            try { await POST(`/jobs/${j.id}/cancel`); toast('لغو شد'); refresh(); } catch (err) { showError(err); }
+          }) }),
+          j.status === 'failed' && btn('', { icon: 'refresh', size: 'sm', kind: 'ghost', title: 'تلاش دوباره', onclick: (e) => busy(e.currentTarget, async () => {
+            try { await POST(`/jobs/${j.id}/retry`); toast('دوباره در صف قرار گرفت'); refresh(); } catch (err) { showError(err); }
+          }) })));
+    });
+    replace(body, table(
+      [{ label: '#', cls: 'num' }, { label: 'میرور' }, { label: 'مسیر' }, { label: 'وضعیت' }, { label: 'دلیل' },
+        { label: 'حجم', cls: 'num' }, { label: 'درخواست', cls: 'num' }, { label: 'آخرین تغییر' }, { label: '' }],
+      rows, 'موردی در صف نیست.'),
+    data.total > limit && pager(data.total, st.offset, limit, (o) => { st.offset = o; refresh(); }));
+  };
+
+  let seq = 0;
+  const refresh = async () => {
+    setQuery({ mirror: st.mirror, status: st.status, q: st.q, offset: st.offset || '' });
+    const my = ++seq;
+    try {
+      const data = await GET('/jobs' + qs({ mirror: st.mirror, status: st.status, q: st.q, limit, offset: st.offset }));
+      if (ctx.alive && my === seq) render(data);
+    } catch (e) { showError(e); }
+  };
+  await refresh();
+  const timer = setInterval(() => { if (auto.checked && !document.hidden) refresh(); }, 4000);
+  ctx.onDispose(() => clearInterval(timer));
+}
+
+// ================================================================ files
+
+const FILE_SORTS = [['recent', 'جدیدترین'], ['hits', 'پربازدیدترین'], ['size', 'بزرگ‌ترین'], ['lru', 'کم‌استفاده‌ترین'],
+  ['check', 'نزدیک‌ترین بازبینی'], ['path', 'مسیر']];
+
+async function pageFiles(ctx) {
+  ctx.title('فایل‌ها');
+  await loadMirrors();
+  if (!state.mirrors.length) {
+    replace(ctx.el, card(null, {}, h('div', { class: 'empty' }, 'ابتدا یک میرور بسازید.')));
+    return;
+  }
+  const limit = 50;
+  const st = {
+    mirror: ctx.query.get('mirror') || state.mirrors[0].id, sort: ctx.query.get('sort') || 'recent',
+    q: ctx.query.get('q') || '', offset: parseInt(ctx.query.get('offset'), 10) || 0,
+  };
+  if (!state.mirrors.some(m => m.id === st.mirror)) st.mirror = state.mirrors[0].id;
+  const selected = new Set();
+  const body = h('div');
+  const bulk = h('div', { class: 'toolbar hidden' });
+  const sortSel = h('select', { class: 'input sm', 'aria-label': 'مرتب‌سازی', onchange: () => { st.sort = sortSel.value; st.offset = 0; refresh(); } },
+    FILE_SORTS.map(([v, l]) => h('option', { value: v, selected: st.sort === v }, l)));
+  const search = h('input', { class: 'input sm search ltr', type: 'search', placeholder: 'جستجوی مسیر…', value: st.q, 'aria-label': 'جستجو',
+    oninput: debounce(() => { st.q = search.value.trim(); st.offset = 0; refresh(); }, 300) });
+  const toolbar = h('div', null,
+    h('div', { class: 'toolbar' },
+      mirrorSelect(st.mirror, (v) => { st.mirror = v; st.offset = 0; refresh(); }),
+      sortSel, search, h('span', { class: 'spacer' }),
+      btn('', { icon: 'refresh', size: 'sm', title: 'به‌روزرسانی', onclick: () => refresh() })),
+    bulk);
+  const reconcileBtn = btn('همگام‌سازی با دیسک', { icon: 'scan', onclick: () => busy(reconcileBtn, async () => {
+    try {
+      const r = await POST('/mirrors/' + encodeURIComponent(st.mirror) + '/reconcile');
+      dialog({ title: 'همگام‌سازی پایگاه داده با دیسک', body: h('dl', { class: 'kv' },
+        h('dt', null, 'فایل‌های بررسی‌شده'), h('dd', null, fmtNum(r.scanned)),
+        h('dt', null, 'اضافه‌شده'), h('dd', null, fmtNum(r.added)),
+        h('dt', null, 'به‌روزشده'), h('dd', null, fmtNum(r.updated)),
+        h('dt', null, 'حذف‌شده از فهرست'), h('dd', null, fmtNum(r.removed)),
+        h('dt', null, 'حجم کل'), h('dd', null, fmtBytes(r.bytes))) });
+      refresh();
+    } catch (e) { showError(e); }
+  }) });
+
+  replace(ctx.el,
+    h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'فایل‌ها'),
+      h('p', null, 'فایل‌های ذخیره‌شده روی دیسک؛ حذف، دانلود دوباره یا بازبینی فوری.')),
+    h('span', { class: 'spacer' }), reconcileBtn),
+    card(null, { flush: true, toolbar }, body));
+
+  const mirror = () => state.mirrors.find(m => m.id === st.mirror);
+
+  const act = async (kind, paths) => {
+    if (kind === 'delete') {
+      const ok = await confirmDialog({ title: 'حذف فایل', danger: true, ok: 'حذف شود',
+        body: `${fmtNum(paths.length)} فایل از دیسک حذف می‌شود. با درخواست بعدی کاربر، دوباره از مبدأ دریافت خواهند شد.` });
+      if (!ok) return;
+    }
+    try {
+      const res = kind === 'delete'
+        ? await POST('/mirrors/' + encodeURIComponent(st.mirror) + '/files/delete', { paths })
+        : await POST('/mirrors/' + encodeURIComponent(st.mirror) + '/files/refresh', { paths, check_only: kind === 'check' });
+      const s = outcomeSummary(res);
+      toast(kind === 'delete' ? 'حذف انجام شد' : kind === 'check' ? 'بازبینی زمان‌بندی شد' : 'برای دانلود دوباره در صف قرار گرفت', { detail: s.text });
+      if (s.errors.length) showError(new ApiError(400, 'برخی موارد ناموفق بودند', s.errors.map(e => `${e.path}: ${e.error}`).join('\n')));
+      selected.clear();
+      refresh();
+    } catch (e) { showError(e); }
+  };
+
+  const renderBulk = () => {
+    bulk.classList.toggle('hidden', !selected.size);
+    replace(bulk, h('b', null, `${fmtNum(selected.size)} مورد انتخاب شده`), h('span', { class: 'spacer' }),
+      btn('بازبینی فوری', { size: 'sm', icon: 'clock', onclick: () => act('check', [...selected]) }),
+      btn('دانلود دوباره', { size: 'sm', icon: 'refresh', onclick: () => act('refresh', [...selected]) }),
+      btn('حذف', { size: 'sm', icon: 'trash', kind: 'danger', onclick: () => act('delete', [...selected]) }),
+      btn('لغو انتخاب', { size: 'sm', kind: 'ghost', onclick: () => { selected.clear(); refresh(); } }));
+  };
+
+  const render = (data) => {
+    const m = mirror();
+    const boxes = [];
+    const all = h('input', { type: 'checkbox', 'aria-label': 'انتخاب همه', onchange: () => {
+      for (const b of boxes) { b.checked = all.checked; if (all.checked) selected.add(b.value); else selected.delete(b.value); }
+      renderBulk();
+    } });
+    const rows = data.files.map(f => {
+      const cb = h('input', { type: 'checkbox', value: f.path, checked: selected.has(f.path), 'aria-label': 'انتخاب',
+        onchange: () => { if (cb.checked) selected.add(f.path); else selected.delete(f.path); renderBulk(); } });
+      boxes.push(cb);
+      const url = mirrorURL(m, f.path);
+      return h('tr', null,
+        h('td', { class: 'sel' }, cb),
+        h('td', { class: 'path' }, f.path, f.check_error && h('span', { class: 'err-text' }, 'بازبینی: ' + f.check_error)),
+        h('td', { class: 'num' }, fmtBytes(f.size)),
+        h('td', { class: 'num' }, fmtNum(f.hits)),
+        h('td', null, f.last_access_at ? timeEl(f.last_access_at) : h('span', { class: 'faint' }, '—')),
+        h('td', null, timeEl(f.fetched_at)),
+        h('td', null, f.next_check_at ? timeEl(f.next_check_at) : h('span', { class: 'faint' }, 'هرگز')),
+        h('td', { class: 'actions' },
+          url && h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', class: 'btn sm ghost icon', title: 'باز کردن فایل' }, icon('external')),
+          btn('', { icon: 'refresh', size: 'sm', kind: 'ghost', title: 'دانلود دوباره', onclick: () => act('refresh', [f.path]) }),
+          btn('', { icon: 'trash', size: 'sm', kind: 'ghost', title: 'حذف', onclick: () => act('delete', [f.path]) })));
+    });
+    all.checked = boxes.length > 0 && boxes.every(b => b.checked);
+    replace(body, table(
+      [{ label: all, cls: 'sel' }, { label: 'مسیر' }, { label: 'حجم', cls: 'num' }, { label: 'بازدید', cls: 'num' },
+        { label: 'آخرین دسترسی' }, { label: 'دریافت' }, { label: 'بازبینی بعدی' }, { label: '' }],
+      rows, st.q ? 'فایلی با این مشخصات یافت نشد.' : 'هنوز فایلی برای این میرور ذخیره نشده است.'),
+    pager(data.total, st.offset, limit, (o) => { st.offset = o; refresh(); }));
+    renderBulk();
+  };
+
+  let seq = 0;
+  const refresh = async () => {
+    setQuery({ mirror: st.mirror, sort: st.sort === 'recent' ? '' : st.sort, q: st.q, offset: st.offset || '' });
+    const my = ++seq;
+    try {
+      const data = await GET('/files' + qs({ mirror: st.mirror, sort: st.sort, q: st.q, limit, offset: st.offset }));
+      if (ctx.alive && my === seq) render(data);
+    } catch (e) { showError(e); }
+  };
+  await refresh();
+}
+
+// ================================================================ events & audit
+
+const LEVEL_CLS = { DEBUG: '', INFO: 'info', WARN: 'warn', ERROR: 'bad' };
+
+async function pageEvents(ctx) {
+  ctx.title('رویدادها');
+  const st = { level: ctx.query.get('level') || 'info', q: ctx.query.get('q') || '' };
+  const body = h('div');
+  const lvl = h('select', { class: 'input sm', 'aria-label': 'سطح', onchange: () => { st.level = lvl.value; refresh(); } },
+    [['info', 'همه (اطلاعات و بالاتر)'], ['warn', 'هشدار و خطا'], ['error', 'فقط خطا']].map(([v, l]) => h('option', { value: v, selected: st.level === v }, l)));
+  const search = h('input', { class: 'input sm search ltr', type: 'search', placeholder: 'جستجو در پیام‌ها…', value: st.q, 'aria-label': 'جستجو',
+    oninput: debounce(() => { st.q = search.value.trim(); refresh(); }, 300) });
+  const auto = h('input', { type: 'checkbox', checked: true });
+  replace(ctx.el,
+    h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'رویدادها'),
+      h('p', null, 'آخرین رویدادهای سرویس از زمان راه‌اندازی (حداکثر ۳۰۰۰ مورد در حافظه). گزارش کامل در journalctl -u livemirror.'))),
+    card(null, { flush: true, toolbar: h('div', { class: 'toolbar' }, lvl, search, h('span', { class: 'spacer' }),
+      h('label', { class: 'check small' }, auto, 'به‌روزرسانی خودکار'),
+      btn('', { icon: 'refresh', size: 'sm', title: 'به‌روزرسانی', onclick: () => refresh() })) }, body));
+
+  const render = (list) => {
+    replace(body, table([{ label: 'زمان' }, { label: 'سطح' }, { label: 'پیام' }, { label: 'جزئیات' }],
+      list.map(e => h('tr', null,
+        h('td', { class: 'nowrap', title: fmtDate(e.time) }, fmtTime(e.time)),
+        h('td', null, h('span', { class: ['badge plain lvl', LEVEL_CLS[e.level]] }, e.level)),
+        h('td', { class: 'ltr' }, e.msg),
+        h('td', { class: 'attrs' }, Object.entries(e.attrs || {}).map(([k, v], i) => [i ? '  ' : '', h('b', null, k), '=',
+          typeof v === 'object' ? JSON.stringify(v) : String(v)])))),
+      'رویدادی ثبت نشده است.'));
+  };
+  let seq = 0;
+  const refresh = async () => {
+    setQuery({ level: st.level === 'info' ? '' : st.level, q: st.q });
+    const my = ++seq;
+    try {
+      const list = await GET('/logs' + qs({ level: st.level, q: st.q, limit: 500 }));
+      if (ctx.alive && my === seq) render(list);
+    } catch (e) { showError(e); }
+  };
+  await refresh();
+  const timer = setInterval(() => { if (auto.checked && !document.hidden) refresh(); }, 3000);
+  ctx.onDispose(() => clearInterval(timer));
+}
+
+async function pageAudit(ctx) {
+  ctx.title('گزارش ممیزی');
+  const limit = 50;
+  let offset = parseInt(ctx.query.get('offset'), 10) || 0;
+  const body = h('div');
+  replace(ctx.el,
+    h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'گزارش ممیزی'),
+      h('p', null, 'همهٔ ورودها و تغییراتی که از پنل یا خط فرمان انجام شده است.'))),
+    card(null, { flush: true }, body));
+  const refresh = async () => {
+    setQuery({ offset: offset || '' });
+    const data = await GET('/audit' + qs({ limit, offset }));
+    if (!ctx.alive) return;
+    replace(body, table([{ label: 'زمان' }, { label: 'نتیجه' }, { label: 'عملیات' }, { label: 'هدف' }, { label: 'جزئیات' }, { label: 'IP' }],
+      data.entries.map(e => h('tr', null,
+        h('td', { class: 'nowrap' }, fmtDate(e.at)),
+        h('td', null, e.ok ? h('span', { class: 'badge good' }, 'موفق') : h('span', { class: 'badge bad' }, 'ناموفق')),
+        h('td', { class: 'ltr' }, e.action),
+        h('td', { class: 'ltr mono' }, e.target),
+        h('td', { class: 'attrs' }, e.detail),
+        h('td', { class: 'ltr mono' }, e.ip))), 'رویدادی ثبت نشده است.'),
+    pager(data.total, offset, limit, (o) => { offset = o; refresh().catch(showError); }));
+  };
+  await refresh();
+}
+
+// ================================================================ settings
+
+async function pageSettings(ctx) {
+  ctx.title('تنظیمات');
+  const [me, sys] = await Promise.all([GET('/auth/me'), GET('/system')]);
+  if (!ctx.alive) return;
+  state.me = Object.assign(state.me || {}, me);
+
+  // ---- password
+  const cur = h('input', { class: 'input ltr', type: 'password', autocomplete: 'current-password', required: true });
+  const nw = h('input', { class: 'input ltr', type: 'password', autocomplete: 'new-password', required: true, minlength: 10 });
+  const nw2 = h('input', { class: 'input ltr', type: 'password', autocomplete: 'new-password', required: true });
+  const pwMsg = h('div', { class: 'hidden', role: 'alert' });
+  const pwBtn = btn('تغییر رمز', { kind: 'primary', type: 'submit' });
+  const pwForm = h('form', { class: 'stack', onsubmit: (e) => {
+    e.preventDefault();
+    pwMsg.className = 'hidden';
+    if (nw.value !== nw2.value) { pwMsg.className = 'alert bad'; pwMsg.textContent = 'رمز جدید و تکرار آن یکسان نیستند.'; return; }
+    busy(pwBtn, async () => {
+      try {
+        const r = await POST('/auth/password', { current: cur.value, new: nw.value });
+        pwMsg.className = 'alert good';
+        pwMsg.textContent = `رمز عبور تغییر کرد${r.revoked_sessions ? ` و ${fmtNum(r.revoked_sessions)} نشست دیگر خارج شد` : ''}.`;
+        pwForm.reset();
+        loadSessions();
+      } catch (err) { pwMsg.className = 'alert bad'; pwMsg.textContent = translateError(err.message) || err.message; }
+    });
+  } },
+  h('div', { class: 'form-grid' },
+    field('رمز فعلی', cur, null, { full: true }),
+    field('رمز جدید', nw, 'دست‌کم ۱۰ نویسه؛ عبارت طولانی بهتر از رمز پیچیدهٔ کوتاه است.'),
+    field('تکرار رمز جدید', nw2)),
+  pwMsg, h('div', { class: 'form-actions' }, pwBtn));
+
+  // ---- 2FA
+  const totpBox = h('div', { class: 'stack' });
+  const renderTOTP = (enabled) => {
+    if (enabled) {
+      const pw = h('input', { class: 'input ltr', type: 'password', autocomplete: 'current-password', required: true });
+      const off = btn('غیرفعال‌سازی', { kind: 'danger', type: 'submit' });
+      replace(totpBox,
+        h('div', { class: 'alert good' }, 'ورود دومرحله‌ای فعال است. برای ورود، کد برنامهٔ احراز هویت هم لازم است.'),
+        h('form', { class: 'row', onsubmit: (e) => {
+          e.preventDefault();
+          busy(off, async () => {
+            try { await POST('/auth/totp/disable', { password: pw.value }); toast('ورود دومرحله‌ای غیرفعال شد'); renderTOTP(false); } catch (err) { showError(err); }
+          });
+        } }, h('div', { class: 'grow' }, field('برای غیرفعال‌سازی، رمز عبور را وارد کنید', pw)), h('div', { css: { alignSelf: 'flex-end' } }, off)));
+      return;
+    }
+    const start = btn('فعال‌سازی ورود دومرحله‌ای', { kind: 'primary', icon: 'shield', onclick: () => busy(start, async () => {
+      try {
+        const s = await POST('/auth/totp/setup');
+        const code = h('input', { class: 'input ltr', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 6, required: true, placeholder: '123456' });
+        const ok = btn('تأیید و فعال‌سازی', { kind: 'primary', type: 'submit' });
+        replace(totpBox,
+          h('ol', { class: 'small', css: { margin: 0, paddingInlineStart: '20px' } },
+            h('li', null, 'در برنامهٔ احراز هویت (Google Authenticator، Aegis، 1Password و …) گزینهٔ «وارد کردن کلید» را بزنید.'),
+            h('li', null, 'نوع کلید را «مبتنی بر زمان» انتخاب و کلید زیر را وارد کنید.'),
+            h('li', null, 'کد ۶ رقمی نمایش‌داده‌شده را در کادر پایین وارد کنید.')),
+          h('div', { class: 'secret' }, s.secret.replace(/(.{4})/g, '$1 ').trim()),
+          h('div', { class: 'row' },
+            btn('کپی کلید', { size: 'sm', icon: 'copy', onclick: () => copyText(s.secret) }),
+            btn('کپی نشانی otpauth', { size: 'sm', icon: 'copy', onclick: () => copyText(s.uri) })),
+          h('form', { class: 'row', onsubmit: (e) => {
+            e.preventDefault();
+            busy(ok, async () => {
+              try { await POST('/auth/totp/enable', { code: code.value.trim() }); toast('ورود دومرحله‌ای فعال شد'); renderTOTP(true); } catch (err) { showError(err); }
+            });
+          } }, h('div', { class: 'grow' }, field('کد ۶ رقمی', code)), h('div', { css: { alignSelf: 'flex-end' } }, ok)));
+        code.focus();
+      } catch (err) { showError(err); }
+    }) });
+    replace(totpBox,
+      h('div', { class: 'alert warn' }, 'ورود دومرحله‌ای غیرفعال است. فعال کردن آن به‌شدت توصیه می‌شود.'),
+      h('div', null, start),
+      h('p', { class: 'faint small', css: { margin: 0 } }, 'در صورت گم شدن گوشی، روی سرور اجرا کنید: ', h('code', { class: 'ltr' }, 'sudo livemirror panel totp-disable')));
+  };
+  renderTOTP(me.totp_enabled);
+
+  // ---- sessions
+  const sessBox = h('div');
+  const loadSessions = async () => {
+    try {
+      const list = await GET('/auth/sessions');
+      if (!ctx.alive) return;
+      replace(sessBox, table([{ label: 'دستگاه' }, { label: 'IP' }, { label: 'ورود' }, { label: 'آخرین فعالیت' }, { label: '' }],
+        list.map(s => h('tr', null,
+          h('td', { class: 'small' }, s.current && h('span', { class: 'badge good' }, 'همین دستگاه'), ' ', h('span', { class: 'ltr faint' }, uaText(s.user_agent))),
+          h('td', { class: 'ltr mono' }, s.ip),
+          h('td', null, timeEl(s.created_at)),
+          h('td', null, timeEl(s.last_seen_at)),
+          h('td', { class: 'actions' }, !s.current && btn('خروج', { size: 'sm', kind: 'danger', onclick: (e) => busy(e.currentTarget, async () => {
+            try { await api('DELETE', '/auth/sessions/' + s.id); toast('نشست بسته شد'); loadSessions(); } catch (err) { showError(err); }
+          }) }))))));
+    } catch (e) { showError(e); }
+  };
+  const othersBtn = btn('خروج همهٔ نشست‌های دیگر', { size: 'sm', kind: 'danger', onclick: () => busy(othersBtn, async () => {
+    try { const r = await POST('/auth/sessions/revoke-others'); toast(`${fmtNum(r.revoked)} نشست بسته شد`); loadSessions(); } catch (err) { showError(err); }
+  }) });
+
+  // ---- system
+  const sysRows = [
+    ['نسخه', sys.version], ['میزبان', sys.hostname], ['Go', sys.go],
+    ['مدت فعالیت', fmtSeconds(sys.uptime_seconds)], ['حافظه', fmtBytes(sys.memory_bytes)], ['goroutine', fmtNum(sys.goroutines)],
+    ['نشانی پنل', (sys.panel_urls || []).join('  ')], ['TLS پنل', sys.panel_tls],
+    ['اثر انگشت گواهی پنل (SHA-256)', sys.panel_cert_sha256],
+    ['دسترسی مجاز به پنل', (sys.panel_allow || []).join(' ') || 'همه'],
+    ['اعتبار نشست / بیکاری', `${sys.session_ttl || '—'} / ${sys.idle_timeout || '—'}`],
+    ['تعداد دانلودگر', sys.workers], ['دانلودگر بازبینی', sys.revalidate_wks], ['حداکثر تلاش', sys.max_attempts],
+    ['کش منفی', sys.negative_ttl], ['پهنای باند کل', sys.max_bandwidth ? fmtRate(sys.max_bandwidth) : 'نامحدود'],
+    ['حداقل فضای آزاد', `${fmtBytes(sys.disk_min_free)} یا ${sys.disk_min_pct}٪`], ['حداقل سن برای حذف', sys.evict_min_age],
+    ['فایل پیکربندی', sys.config_path], ['پایگاه داده', sys.db_path], ['پیکربندی nginx', sys.nginx_sites],
+  ].filter(([, v]) => v !== undefined && v !== null && v !== '');
+  const sysBox = h('dl', { class: 'kv' }, sysRows.map(([k, v]) => [h('dt', null, k),
+    h('dd', { class: /^[\x20-\x7e]*$/.test(String(v)) ? 'ltr mono' : null }, String(v))]));
+
+  replace(ctx.el,
+    h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'تنظیمات'),
+      h('p', null, 'حساب مدیر: ', h('b', { class: 'ltr' }, me.user)))),
+    h('div', { class: 'grid grid-2' },
+      card('تغییر رمز عبور', {}, pwForm),
+      card('ورود دومرحله‌ای (TOTP)', {}, totpBox)),
+    h('div', { class: 'stack', css: { marginTop: '16px' } },
+      card('نشست‌های فعال', { flush: true, actions: othersBtn }, sessBox),
+      card('اطلاعات سیستم', {}, sysBox)));
+  loadSessions();
+}
+
+function uaText(ua) {
+  if (!ua) return 'نامشخص';
+  const b = /(Edg|OPR|Firefox|Chrome|Safari|curl)\/([\d.]+)/.exec(ua);
+  const os = /(Windows|Android|iPhone|iPad|Mac OS X|Linux)/.exec(ua);
+  return [b ? `${b[1] === 'Edg' ? 'Edge' : b[1] === 'OPR' ? 'Opera' : b[1]} ${b[2].split('.')[0]}` : ua.slice(0, 40), os && os[1]].filter(Boolean).join(' · ');
+}
+
+// ================================================================ start
+
+boot();
+
+})();

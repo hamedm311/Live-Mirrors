@@ -17,8 +17,10 @@ import (
 	"livemirror/internal/api"
 	"livemirror/internal/config"
 	"livemirror/internal/fetcher"
+	"livemirror/internal/logring"
 	"livemirror/internal/nginxconf"
 	"livemirror/internal/notify"
+	"livemirror/internal/panel"
 	"livemirror/internal/queue"
 	"livemirror/internal/store"
 )
@@ -38,7 +40,8 @@ func cmdServe(g globals, args []string) error {
 	if err := level.UnmarshalText([]byte(cfg.LogLevel)); err != nil {
 		level = slog.LevelInfo
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	ring := logring.New(3000)
+	log := slog.New(logring.NewHandler(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}), ring, slog.LevelInfo))
 	slog.SetDefault(log)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -112,7 +115,38 @@ func cmdServe(g globals, args []string) error {
 		log.Info("nginx config synced at startup", "files", res.Files)
 	}
 
-	srv := api.New(api.Deps{Store: st, Queue: q, Applier: applier, Nginx: ngx, Version: version, Log: log})
+	srv := api.New(api.Deps{Store: st, Queue: q, Applier: applier, Nginx: ngx, Version: version, Log: log,
+		CertHelper: cfg.Certs.Helper, CertEmail: cfg.Certs.Email})
+	pnl, err := panel.New(panel.Config{
+		Listen:      cfg.Panel.Listen,
+		TLS:         cfg.Panel.TLS,
+		TLSCert:     cfg.Panel.TLSCert,
+		TLSKey:      cfg.Panel.TLSKey,
+		Allow:       cfg.Panel.Allow,
+		SessionTTL:  cfg.Panel.SessionTTL.Duration,
+		IdleTimeout: cfg.Panel.IdleTimeout.Duration,
+		StateDir:    filepath.Join(filepath.Dir(cfg.DBPath), "panel-tls"),
+		Info: map[string]any{
+			"config_path":    g.configPath,
+			"db_path":        cfg.DBPath,
+			"workers":        cfg.Queue.Workers,
+			"max_attempts":   cfg.Queue.MaxAttempts,
+			"negative_ttl":   cfg.Queue.NegativeTTL.String(),
+			"max_bandwidth":  int64(cfg.Download.MaxBandwidth),
+			"disk_min_free":  int64(cfg.Disk.MinFree),
+			"disk_min_pct":   cfg.Disk.MinFreePercent,
+			"evict_min_age":  cfg.Disk.EvictMinAge.String(),
+			"nginx_sites":    cfg.Nginx.SitesDir,
+			"notify_socket":  cfg.NotifySocket,
+			"panel_allow":    cfg.Panel.Allow,
+			"session_ttl":    cfg.Panel.SessionTTL.String(),
+			"idle_timeout":   cfg.Panel.IdleTimeout.String(),
+			"revalidate_wks": cfg.Queue.RevalidateWorkers,
+		},
+	}, st, srv, q, ring, log, version)
+	if err != nil {
+		return err
+	}
 	if st, err := os.Lstat(cfg.AdminSocket); err == nil && st.Mode()&os.ModeSocket != 0 {
 		os.Remove(cfg.AdminSocket)
 	}
@@ -126,12 +160,23 @@ func cmdServe(g globals, args []string) error {
 	if fi, err := os.Stat(cfg.AdminSocket); err == nil && fi.Mode().Perm() == 0o666 {
 		os.Chmod(cfg.AdminSocket, 0o600) // never leave the admin socket world-writable
 	}
-	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	adminMux := http.NewServeMux()
+	srv.Register(adminMux)
+	pnl.RegisterAdmin(adminMux)
+	hs := &http.Server{Handler: srv.Middleware(adminMux), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("admin api", "err", err)
 		}
 	}()
+
+	if cfg.Panel.Listen != "" {
+		go func() {
+			if err := pnl.ListenAndServe(ctx); err != nil {
+				log.Error("web panel stopped", "err", err)
+			}
+		}()
+	}
 
 	log.Info("livemirror started", "version", version, "workers", cfg.Queue.Workers,
 		"notify_socket", cfg.NotifySocket, "admin_socket", cfg.AdminSocket)

@@ -42,6 +42,8 @@ func runCLI(g globals, args []string) error {
 		return cmdDisk(g, c)
 	case "traffic":
 		return cmdTraffic(g, c, args[1:])
+	case "panel":
+		return cmdPanel(g, c, args[1:])
 	case "nginx":
 		return cmdNginx(g, c, args[1:])
 	}
@@ -109,6 +111,9 @@ func cmdMirror(g globals, c *client.Client, args []string) error {
 			return errors.New("usage: mirror set <id> [flags]")
 		}
 		return mirrorAddOrSet(g, c, args[1], args[2:])
+
+	case "cert", "certificate":
+		return cmdMirrorCert(g, c, args[1:])
 
 	case "rm", "remove", "delete":
 		if len(args) != 2 {

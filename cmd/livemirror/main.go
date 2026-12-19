@@ -36,6 +36,7 @@ Mirrors:
   mirror add  -id ID -domain D[,D2] -origin URL -root DIR [mirror flags]
   mirror set  <id> [-domain ..] [-origin ..] [-root ..] [mirror flags] [-enable | -disable]
   mirror rm   <id>              remove the mirror (files on disk are kept)
+  mirror cert <id> [issue]      show / issue a Let's Encrypt certificate (enables HTTPS)
 
   mirror flags:
     -concurrency N              parallel downloads (default 2)
@@ -68,6 +69,12 @@ Files and storage:
 nginx:
   nginx apply [-force]          regenerate and reload the mirror server blocks
   nginx preview <id>            print the generated server block
+
+Web panel:
+  panel status                  panel URL, admin account, 2FA, sessions
+  panel passwd [-user NAME] [-stdin]   set the admin username/password
+  panel totp-disable            turn off two-factor login (lost phone)
+  panel logout-all              sign out every panel session
 
 Other:
   version

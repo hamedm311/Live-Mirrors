@@ -30,6 +30,12 @@ ln -sfn /usr/local/bin/livemirror /usr/bin/livemirror   # sudo's secure_path has
 install -d -m 0755 /opt/livemirror
 install -m 0644 "$HERE/../README.md" /opt/livemirror/README.md 2>/dev/null || true
 
+log "certificate helper -> /usr/local/libexec/livemirror/livemirror-cert"
+install -d -m 0755 /usr/local/libexec/livemirror
+install -m 0755 -o root -g root "$HERE/livemirror-cert" /usr/local/libexec/livemirror/livemirror-cert
+command -v certbot >/dev/null || warn "certbot is not installed: SSL from the panel will not work (dnf install certbot)"
+install -d -m 0755 /etc/letsencrypt   # must exist: the unit makes it writable for certbot
+
 log "directories"
 install -d -m 0750 -o root -g "$SVC_USER" /etc/livemirror
 install -d -m 0750 -o "$SVC_USER" -g "$SVC_USER" /var/lib/livemirror /var/lib/livemirror/nginx-backups
@@ -43,7 +49,7 @@ else
     log "keeping existing /etc/livemirror/config.json"
 fi
 
-log "sudoers (nginx -t / reload only)"
+log "sudoers (nginx -t / reload / certificate helper only)"
 install -m 0440 "$HERE/sudoers.livemirror" /etc/sudoers.d/livemirror.tmp
 if visudo -cf /etc/sudoers.d/livemirror.tmp >/dev/null; then
     mv -f /etc/sudoers.d/livemirror.tmp /etc/sudoers.d/livemirror
@@ -89,8 +95,29 @@ systemctl is-active --quiet livemirror || { journalctl -u livemirror -n 30 --no-
 log "reloading nginx"
 systemctl reload nginx
 
+# First install: create the panel admin with a random password.
+CRED_FILE=/root/livemirror-panel-credentials.txt
+PANEL_PW=""
+for _ in 1 2 3 4 5; do
+    if /usr/local/bin/livemirror panel status >/dev/null 2>&1; then break; fi
+    sleep 1
+done
+if /usr/local/bin/livemirror -json panel status 2>/dev/null | grep -q '"configured": *false'; then
+    PANEL_PW="$(head -c 18 /dev/urandom | base64 | tr -d '/+=' | cut -c1-20)"
+    printf '%s\n' "$PANEL_PW" | /usr/local/bin/livemirror panel passwd -user admin -stdin >/dev/null
+    umask 077
+    printf 'LiveMirror panel\nuser: admin\npassword: %s\n' "$PANEL_PW" > "$CRED_FILE"
+fi
+
 log "done: $(/usr/local/bin/livemirror version)"
 echo
-echo "Next: add a mirror, e.g."
+/usr/local/bin/livemirror panel status || true
+if [[ -n $PANEL_PW ]]; then
+    echo
+    echo "  Panel login:  admin / $PANEL_PW"
+    echo "  (also saved in $CRED_FILE; change it in the panel, then delete that file)"
+fi
+echo
+echo "Next: add a mirror in the panel, or:"
 echo "  sudo livemirror mirror add -id directadmin -domain directadmin.example.com \\"
 echo "       -origin https://files.directadmin.com -root /mnt/directadmin"
