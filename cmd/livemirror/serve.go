@@ -16,6 +16,7 @@ import (
 
 	"livemirror/internal/alerts"
 	"livemirror/internal/api"
+	"livemirror/internal/backup"
 	"livemirror/internal/config"
 	"livemirror/internal/fetcher"
 	"livemirror/internal/logring"
@@ -132,8 +133,14 @@ func cmdServe(g globals, args []string) error {
 		log.Info("nginx config synced at startup", "files", res.Files)
 	}
 
+	bk := backup.New(st, cfg.Backup.Dir, cfg.Backup.Interval.Duration, cfg.Backup.Keep, log)
+	bk.OnError = func(err error) {
+		eng.Event(context.WithoutCancel(ctx), alerts.RuleBackupFailed, "", "پشتیبان‌گیری از دیتابیس ناموفق بود",
+			fmt.Sprintf("پشتیبان خودکار در %s نوشته نشد: %v\nفضای دیسک و دسترسی پوشه را بررسی کنید یا دستی اجرا کنید: livemirror backup", cfg.Backup.Dir, err))
+	}
+
 	srv := api.New(api.Deps{Store: st, Queue: q, Applier: applier, Nginx: ngx, Version: version, Log: log,
-		CertHelper: cfg.Certs.Helper, CertEmail: cfg.Certs.Email, Alerts: eng, Monitor: mon})
+		CertHelper: cfg.Certs.Helper, CertEmail: cfg.Certs.Email, SELinuxHelper: cfg.SELinuxHelper, Alerts: eng, Monitor: mon, Backups: bk})
 	pnl, err := panel.New(panel.Config{
 		Listen:      cfg.Panel.Listen,
 		TLS:         cfg.Panel.TLS,
@@ -194,10 +201,11 @@ func cmdServe(g globals, args []string) error {
 	}
 	go eng.Run(ctx)
 	go mon.Run(ctx)
+	go bk.Run(ctx)
 
 	var ms *http.Server
 	if cfg.Metrics.Listen != "" {
-		h, err := metrics.Handler(metrics.Source{Version: version, Started: time.Now(), Store: st, Queue: q,
+		h, err := metrics.Handler(metrics.Source{Version: version, Started: time.Now(), Store: st, Queue: q, Backups: bk,
 			Monitor: mon, Alerts: eng}, metrics.Config{Token: cfg.Metrics.Token, Allow: cfg.Metrics.Allow}, log)
 		if err != nil {
 			return err
@@ -224,7 +232,7 @@ func cmdServe(g globals, args []string) error {
 	}
 
 	log.Info("livemirror started", "version", version, "workers", cfg.Queue.Workers,
-		"notify_socket", cfg.NotifySocket, "admin_socket", cfg.AdminSocket)
+		"notify_socket", cfg.NotifySocket, "notify_socket_systemd", nl.Activated(), "admin_socket", cfg.AdminSocket)
 	if mirrors, err := st.ListMirrors(ctx); err == nil {
 		eng.Event(ctx, alerts.RuleDaemonStart, "", "سرویس LiveMirror راه‌اندازی شد",
 			fmt.Sprintf("نسخه‌ی %s روی %s با %d میرور اجرا شد. اگر این راه‌اندازی برنامه‌ریزی‌نشده است، "+

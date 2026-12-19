@@ -1,0 +1,45 @@
+#!/bin/sh
+# LiveMirror SELinux helper, run as root through sudo by the daemon when a
+# mirror is created or its root changes:
+#   livemirror-selinux label ROOT
+# Labels ROOT httpd_sys_content_t (persistently, via semanage fcontext) so
+# nginx may serve the files. Does nothing when SELinux is disabled. The root
+# must be an existing directory owned by the livemirror user and must not be
+# a system directory: sudo lets the daemon pass any argument.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+die() { echo "$*" >&2; exit 2; }
+[ $# -eq 2 ] && [ "$1" = label ] || die "usage: livemirror-selinux label ROOT"
+root=$2
+
+case "$root" in
+    /*) ;;
+    *) die "root must be an absolute path";;
+esac
+printf '%s' "$root" | grep -Eq '^(/[A-Za-z0-9._@+-]+)+$' || die "root contains unsupported characters"
+case "/$root/" in
+    */../*|*/./*) die "root must be a clean path";;
+esac
+root=${root%/}
+case "$root" in
+    /|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/media|/mnt|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var|/var/lib|/var/www|/var/log|/var/tmp)
+        die "refusing to relabel system directory $root";;
+    /etc/*|/usr/*|/boot/*|/proc/*|/sys/*|/dev/*|/run/*|/root/*|/bin/*|/sbin/*|/lib/*|/lib64/*|/var/log/*|/var/lib/selinux*|/var/lib/rpm*)
+        die "refusing to relabel $root";;
+esac
+[ -d "$root" ] && [ ! -L "$root" ] || die "$root is not a directory"
+[ "$(stat -c %U "$root")" = livemirror ] || die "$root is not owned by livemirror"
+
+if ! command -v selinuxenabled >/dev/null 2>&1 || ! selinuxenabled; then
+    echo "selinux=disabled"
+    exit 0
+fi
+
+re="$root(/.*)?"
+if semanage fcontext -l -C | grep -qF "$re "; then
+    semanage fcontext -m -t httpd_sys_content_t "$re"
+else
+    semanage fcontext -a -t httpd_sys_content_t "$re"
+fi
+restorecon -R "$root"
+echo "selinux=labeled"

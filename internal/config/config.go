@@ -67,7 +67,19 @@ type Config struct {
 	Nginx             NginxConfig    `json:"nginx"`
 	Panel             PanelConfig    `json:"panel"`
 	Certs             CertsConfig    `json:"certs"`
-	Metrics           MetricsConfig  `json:"metrics"`
+	// SELinuxHelper labels mirror roots for nginx when SELinux is enabled
+	// (deploy/livemirror-selinux, run as root through sudo).
+	SELinuxHelper []string      `json:"selinux_helper"`
+	Metrics       MetricsConfig `json:"metrics"`
+	Backup        BackupConfig  `json:"backup"`
+}
+
+// BackupConfig writes consistent copies of the database (VACUUM INTO) to Dir
+// every Interval (0 = only "livemirror backup") and keeps the newest Keep.
+type BackupConfig struct {
+	Dir      string   `json:"dir"`
+	Interval Duration `json:"interval"`
+	Keep     int      `json:"keep"`
 }
 
 // MetricsConfig serves Prometheus metrics on /metrics and a /healthz check.
@@ -194,7 +206,9 @@ func Default() Config {
 		Certs: CertsConfig{
 			Helper: []string{"sudo", "-n", "/usr/local/libexec/livemirror/livemirror-cert"},
 		},
-		Metrics: MetricsConfig{Listen: "127.0.0.1:9686"},
+		Metrics:       MetricsConfig{Listen: "127.0.0.1:9686"},
+		SELinuxHelper: []string{"sudo", "-n", "/usr/local/libexec/livemirror/livemirror-selinux"},
+		Backup:        BackupConfig{Dir: "/var/lib/livemirror/db-backups", Interval: Duration{24 * time.Hour}, Keep: 7},
 	}
 }
 
@@ -229,6 +243,13 @@ func (c Config) Validate() error {
 	abs("nginx.log_dir", c.Nginx.LogDir)
 	abs("nginx.acme_root", c.Nginx.AcmeRoot)
 	abs("nginx.trusted_ca", c.Nginx.TrustedCA)
+	abs("backup.dir", c.Backup.Dir)
+	if c.Backup.Keep < 1 || c.Backup.Keep > 1000 {
+		errs = append(errs, errors.New("backup.keep must be between 1 and 1000"))
+	}
+	if d := c.Backup.Interval.Duration; d != 0 && d < time.Hour {
+		errs = append(errs, errors.New("backup.interval must be 0 (only on demand) or at least 1h"))
+	}
 	if c.Queue.Workers < 1 || c.Queue.Workers > 128 {
 		errs = append(errs, errors.New("queue.workers must be between 1 and 128"))
 	}

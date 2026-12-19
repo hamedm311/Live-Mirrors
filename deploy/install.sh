@@ -29,10 +29,12 @@ mv -f /usr/local/bin/livemirror.new /usr/local/bin/livemirror
 ln -sfn /usr/local/bin/livemirror /usr/bin/livemirror   # sudo's secure_path has no /usr/local/bin
 install -d -m 0755 /opt/livemirror
 install -m 0644 "$HERE/../README.md" /opt/livemirror/README.md 2>/dev/null || true
+install -m 0644 "$HERE/../docs/PRODUCTION.md" /opt/livemirror/PRODUCTION.md 2>/dev/null || true
 
-log "certificate helper -> /usr/local/libexec/livemirror/livemirror-cert"
+log "helpers -> /usr/local/libexec/livemirror/ (livemirror-cert, livemirror-selinux)"
 install -d -m 0755 /usr/local/libexec/livemirror
 install -m 0755 -o root -g root "$HERE/livemirror-cert" /usr/local/libexec/livemirror/livemirror-cert
+install -m 0755 -o root -g root "$HERE/livemirror-selinux" /usr/local/libexec/livemirror/livemirror-selinux
 command -v certbot >/dev/null || warn "certbot is not installed: SSL from the panel will not work (dnf install certbot)"
 install -d -m 0755 /etc/letsencrypt   # must exist: the unit makes it writable for certbot
 
@@ -49,7 +51,7 @@ else
     log "keeping existing /etc/livemirror/config.json"
 fi
 
-log "sudoers (nginx -t / reload / certificate helper only)"
+log "sudoers (nginx -t / reload / certificate + SELinux helpers only)"
 install -m 0440 "$HERE/sudoers.livemirror" /etc/sudoers.d/livemirror.tmp
 if visudo -cf /etc/sudoers.d/livemirror.tmp >/dev/null; then
     mv -f /etc/sudoers.d/livemirror.tmp /etc/sudoers.d/livemirror
@@ -58,9 +60,15 @@ else
     die "sudoers file failed validation"
 fi
 
-log "systemd unit"
+log "kernel: unix datagram queue -> /etc/sysctl.d/90-livemirror.conf"
+install -m 0644 "$HERE/sysctl.livemirror.conf" /etc/sysctl.d/90-livemirror.conf
+sysctl -q -p /etc/sysctl.d/90-livemirror.conf || warn "could not apply /etc/sysctl.d/90-livemirror.conf"
+
+log "systemd units (livemirror.socket, livemirror.service)"
 install -m 0644 "$HERE/livemirror.service" /etc/systemd/system/livemirror.service
+install -m 0644 "$HERE/livemirror.socket" /etc/systemd/system/livemirror.socket
 sed -i "s/^SupplementaryGroups=.*/SupplementaryGroups=$NGINX_GROUP/" /etc/systemd/system/livemirror.service
+sed -i "s/^SocketGroup=.*/SocketGroup=$NGINX_GROUP/" /etc/systemd/system/livemirror.socket
 systemctl daemon-reload
 
 # The daemon must be up (notify socket) before nginx starts sending misses,
@@ -79,18 +87,22 @@ if ! nginx -t 2>&1; then
 fi
 [[ -n $NGX_BACKUP ]] && rm -f "$NGX_BACKUP"
 
-if command -v selinuxenabled >/dev/null && selinuxenabled; then
-    warn "SELinux is enforcing/permissive on this host:"
-    warn "  setsebool -P httpd_can_network_connect 1      (nginx -> origin)"
-    warn "  semanage fcontext -a -t httpd_sys_content_t '/mnt/<mirror>(/.*)?' && restorecon -R /mnt/<mirror>"
-    warn "  nginx must also be allowed to write to /run/livemirror/notify.sock (custom policy module)"
-fi
 
 log "starting livemirror"
-systemctl enable livemirror >/dev/null 2>&1
+systemctl enable livemirror.socket livemirror >/dev/null 2>&1
+if ! systemctl is-active --quiet livemirror.socket; then
+    # Upgrade from a version that created the socket itself: hand it over.
+    systemctl stop livemirror
+    systemctl start livemirror.socket
+fi
 systemctl restart livemirror
 sleep 1
 systemctl is-active --quiet livemirror || { journalctl -u livemirror -n 30 --no-pager; die "livemirror failed to start"; }
+
+if command -v selinuxenabled >/dev/null && selinuxenabled; then
+    log "SELinux is enabled: policy module, labels and boolean"
+    "$HERE/selinux/setup.sh" || warn "SELinux setup failed: see deploy/selinux/setup.sh and 'livemirror doctor'"
+fi
 
 log "reloading nginx"
 systemctl reload nginx

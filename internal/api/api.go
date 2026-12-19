@@ -4,6 +4,7 @@ package api
 
 import (
 	"livemirror/internal/alerts"
+	"livemirror/internal/backup"
 
 	"context"
 	"encoding/json"
@@ -34,7 +35,10 @@ type Deps struct {
 	Log     *slog.Logger
 	// CertHelper issues/inspects Let's Encrypt certificates (see deploy/livemirror-cert).
 	CertHelper []string
-	CertEmail  string
+	Backups    *backup.Manager
+	// SELinuxHelper labels a mirror root for nginx (see deploy/livemirror-selinux).
+	SELinuxHelper []string
+	CertEmail     string
 	// Alerts and Monitor are optional (nil in tests).
 	Alerts  *alerts.Engine
 	Monitor *monitor.Monitor
@@ -90,6 +94,10 @@ func (s *Server) Register(mux *http.ServeMux) {
 	if s.Monitor != nil {
 		mux.HandleFunc("GET /api/v1/monitor", s.monitorStatus)
 		mux.HandleFunc("POST /api/v1/monitor/check", s.monitorCheck)
+	}
+	if s.Backups != nil {
+		mux.HandleFunc("GET /api/v1/backups", s.listBackups)
+		mux.HandleFunc("POST /api/v1/backups", s.createBackup)
 	}
 }
 
@@ -307,6 +315,7 @@ func (s *Server) createMirror(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.Queue.ReloadMirrors(ctx)
+	s.labelRoot(m.ID, m.Root)
 	s.Log.Info("mirror created", "mirror", m.ID, "domains", m.Domains, "origin", m.Origin, "root", m.Root)
 	writeJSON(w, http.StatusCreated, mutationResult{Mirror: &m, Nginx: res})
 }
@@ -367,6 +376,9 @@ func (s *Server) patchMirror(ctx context.Context, id string, in MirrorInput) (*m
 		return nil, statusFor(err), err
 	}
 	_ = s.Queue.ReloadMirrors(ctx)
+	if m.Root != oldRoot {
+		s.labelRoot(m.ID, m.Root)
+	}
 	if in.affectsSchedule() {
 		go s.Queue.RecomputeChecks(context.WithoutCancel(ctx), m.ID)
 	}

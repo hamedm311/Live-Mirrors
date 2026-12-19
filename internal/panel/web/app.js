@@ -1599,7 +1599,7 @@ const ALERT_STATUS = { firing: ['فعال', 'bad running'], resolved: ['برطر
 const RULE_FA = {
   disk_low: 'کمبود فضای دیسک', job_failures: 'خطای پی‌درپی دانلودها', origin_down: 'قطع دسترسی به مبدأ',
   queue_backlog: 'انباشت صف دانلود', cert_expiry: 'نزدیک شدن انقضای گواهی SSL', nginx_failed: 'خطای اعمال پیکربندی nginx',
-  daemon_start: 'راه‌اندازی سرویس', test: 'پیام آزمایشی',
+  daemon_start: 'راه‌اندازی سرویس', backup_failed: 'شکست پشتیبان‌گیری از دیتابیس', test: 'پیام آزمایشی',
 };
 const CH_TYPE = { telegram: 'تلگرام', email: 'ایمیل', webhook: 'وب‌هوک' };
 const DELIVERY_KIND = { firing: 'شروع هشدار', repeat: 'یادآوری', resolved: 'برطرف شد', event: 'رویداد', test: 'آزمایشی' };
@@ -2121,7 +2121,8 @@ async function alertRules(ctx, body) {
       block('cert_expiry', 'تا انقضای گواهی HTTPS یک میرور کمتر از این تعداد روز مانده باشد.',
         field('روز مانده به انقضا', p.certDays)),
       block('nginx_failed', 'آزمون یا بارگذاری پیکربندی nginx شکست بخورد (پیکربندی قبلی بازگردانده می‌شود).'),
-      block('daemon_start', 'سرویس LiveMirror (دوباره) راه‌اندازی شود؛ برای آگاهی از ری‌استارت‌های ناخواسته.'))),
+      block('daemon_start', 'سرویس LiveMirror (دوباره) راه‌اندازی شود؛ برای آگاهی از ری‌استارت‌های ناخواسته.'),
+      block('backup_failed', 'پشتیبان خودکار دیتابیس (روزانه) نوشته نشود.'))),
   msg,
   h('div', { class: 'form-actions' }, saveBtn));
   append(body, [form]);
@@ -2252,8 +2253,43 @@ async function pageSettings(ctx) {
       card('ورود دومرحله‌ای (TOTP)', {}, totpBox)),
     h('div', { class: 'stack', css: { marginTop: '16px' } },
       card('نشست‌های فعال', { flush: true, actions: othersBtn }, sessBox),
+      backupCard(ctx),
       card('اطلاعات سیستم', {}, sysBox)));
   loadSessions();
+}
+
+// "24h0m0s" / "36h" / "90m" → "۱ روز" / "۳۶ ساعت" / "۹۰ دقیقه"; anything else as-is (LTR).
+function goDurFa(d) {
+  const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:0s)?$/.exec(String(d || ''));
+  if (!m || (!m[1] && !m[2])) return ltr(String(d));
+  const mins = (+m[1] || 0) * 60 + (+m[2] || 0);
+  if (mins % 1440 === 0) return mins === 1440 ? 'روز' : `${fmtNum(mins / 1440)} روز`;
+  if (mins % 60 === 0) return `${fmtNum(mins / 60)} ساعت`;
+  return `${fmtNum(mins)} دقیقه`;
+}
+
+function backupCard(ctx) {
+  const box = h('div', null, h('span', { class: 'spinner' }));
+  const load = async () => {
+    try {
+      const r = await GET('/backups');
+      if (!ctx.alive) return;
+      replace(box,
+        h('p', { class: 'muted small' }, r.interval && r.interval !== '0s' && r.interval !== '0'
+          ? [`هر ${goDurFa(r.interval)} یک نسخه از دیتابیس در `, h('code', { class: 'ltr' }, r.dir), ` ذخیره و ${fmtNum(r.keep)} نسخهٔ آخر نگه داشته می‌شود.`]
+          : ['پشتیبان‌گیری خودکار خاموش است؛ نسخه‌ها در ', h('code', { class: 'ltr' }, r.dir), ' ذخیره می‌شوند.']),
+        table([{ label: 'زمان' }, { label: 'حجم', cls: 'num' }, { label: 'فایل' }],
+          r.backups.map(b => h('tr', null, h('td', null, timeEl(b.time)), h('td', { class: 'num' }, fmtBytes(b.size)),
+            h('td', { class: 'ltr mono small' }, b.name))), 'هنوز نسخهٔ پشتیبانی ساخته نشده است.'),
+        h('p', { class: 'faint small' }, 'نسخه‌ها شامل تنظیمات محرمانه (توکن‌ها و رمزها) هستند و فقط از طریق SSH قابل برداشت‌اند. بازگردانی: ',
+          h('code', { class: 'ltr' }, 'sudo livemirror restore FILE')));
+    } catch (e) { replace(box, h('div', { class: 'alert bad' }, translateError(e.message) || e.message)); }
+  };
+  const now = btn('پشتیبان‌گیری اکنون', { size: 'sm', icon: 'disk', onclick: () => busy(now, async () => {
+    try { const b = await POST('/backups'); toast('نسخهٔ پشتیبان ساخته شد', { detail: b.name }); load(); } catch (e) { showError(e); }
+  }) });
+  load();
+  return card('پشتیبان دیتابیس', { flush: false, actions: now }, box);
 }
 
 function uaText(ua) {

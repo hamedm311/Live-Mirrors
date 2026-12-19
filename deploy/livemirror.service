@@ -1,8 +1,9 @@
 [Unit]
 Description=LiveMirror - lazy pull-through mirror manager
 Documentation=file:///opt/livemirror/README.md
-After=network-online.target nginx.service
+After=network-online.target nginx.service livemirror.socket
 Wants=network-online.target
+Requires=livemirror.socket
 
 [Service]
 Type=simple
@@ -18,6 +19,8 @@ LimitNOFILE=65536
 
 RuntimeDirectory=livemirror
 RuntimeDirectoryMode=0755
+# notify.sock in here belongs to livemirror.socket: keep it across restarts.
+RuntimeDirectoryPreserve=yes
 StateDirectory=livemirror
 StateDirectoryMode=0750
 
@@ -28,6 +31,8 @@ StateDirectoryMode=0750
 ProtectSystem=full
 ReadWritePaths=/etc/nginx/livemirror
 ReadWritePaths=-/etc/letsencrypt
+# semanage (livemirror-selinux helper) writes file_contexts.local.
+ReadWritePaths=-/etc/selinux
 PrivateTmp=true
 ProtectControlGroups=true
 

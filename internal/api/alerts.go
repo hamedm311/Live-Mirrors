@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"livemirror/internal/alerts"
+	"livemirror/internal/backup"
 	"livemirror/internal/model"
 	"livemirror/internal/store"
 )
@@ -41,10 +42,14 @@ func (s *Server) alertConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) updateAlertConfig(w http.ResponseWriter, r *http.Request) {
-	var in alerts.Config
+	in := alerts.Default() // rules a client does not send keep their defaults
+	in.Channels = nil
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
+	}
+	if in.Channels == nil { // no "channels" key: keep them (masked secrets merge back)
+		in.Channels = s.Alerts.Config().Masked().Channels
 	}
 	cfg, err := s.Alerts.Update(r.Context(), in)
 	if err != nil {
@@ -118,6 +123,30 @@ func (s *Server) listDeliveries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) listBackups(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Backups.List()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if list == nil {
+		list = []backup.Info{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dir": s.Backups.Dir, "interval": model.Duration(s.Backups.Interval),
+		"keep": s.Backups.Keep, "backups": list})
+}
+
+func (s *Server) createBackup(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	defer cancel()
+	info, err := s.Backups.Now(ctx)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, info)
 }
 
 func (s *Server) monitorStatus(w http.ResponseWriter, r *http.Request) {

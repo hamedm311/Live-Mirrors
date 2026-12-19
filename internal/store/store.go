@@ -648,3 +648,29 @@ func (s *Store) Stats(ctx context.Context) (map[string]*MirrorStats, error) {
 	}
 	return out, rows.Err()
 }
+
+// Backup writes a consistent copy of the database to path (VACUUM INTO). The
+// file must not exist yet.
+func (s *Store) Backup(ctx context.Context, path string) error {
+	_, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, path)
+	return err
+}
+
+// Check runs SQLite's integrity check and returns its findings ("ok" when
+// the database is sound).
+func (s *Store) Check(ctx context.Context) (string, error) {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA integrity_check`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return "", err
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n"), rows.Err()
+}

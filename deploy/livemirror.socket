@@ -1,0 +1,20 @@
+[Unit]
+Description=LiveMirror notify socket (nginx -> livemirror)
+Documentation=file:///opt/livemirror/README.md
+
+# systemd owns the socket nginx reports requests to, so it survives daemon
+# restarts and upgrades: nginx keeps its connection, and datagrams sent while
+# the daemon restarts wait in the queue (net.unix.max_dgram_qlen) instead of
+# being lost. Stop both units for maintenance, or traffic starts the daemon
+# again:  systemctl stop livemirror.socket livemirror
+[Socket]
+ListenDatagram=/run/livemirror/notify.sock
+SocketUser=livemirror
+SocketGroup=nginx
+SocketMode=0660
+DirectoryMode=0755
+ReceiveBuffer=4M
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

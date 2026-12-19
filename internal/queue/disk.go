@@ -180,8 +180,13 @@ func (m *Manager) evict(ctx context.Context, ids []string, need int64, reason st
 			break
 		}
 	}
-	if freed > 0 || need > 0 {
+	if freed > 0 {
 		m.log.Info("eviction", "reason", reason, "mirrors", ids, "needed", need, "freed", freed)
+	} else {
+		// Nothing old enough to evict (evict_min_age): repeated every check
+		// while over the limit, so not at info level; the disk_low alert
+		// reports the situation.
+		m.log.Debug("eviction found nothing to remove", "reason", reason, "mirrors", ids, "needed", need)
 	}
 	return freed
 }

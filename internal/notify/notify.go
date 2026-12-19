@@ -61,14 +61,26 @@ func Parse(msg []byte) (Event, error) {
 }
 
 type Listener struct {
-	path string
-	conn *net.UnixConn
-	log  *slog.Logger
+	path      string
+	conn      *net.UnixConn
+	log       *slog.Logger
+	activated bool // the socket belongs to systemd (livemirror.socket)
 }
 
-// Listen creates the datagram socket nginx writes to. The socket is made
-// group-writable for group (the nginx worker group).
+// Activated reports whether the socket was passed in by systemd.
+func (l *Listener) Activated() bool { return l.activated }
+
+// Listen returns the datagram socket nginx writes to. When systemd passes it
+// in (socket activation, deploy/livemirror.socket) that socket is used: it
+// outlives daemon restarts, so nginx keeps its connection and datagrams
+// sent while the daemon restarts wait in the queue instead of being lost.
+// Otherwise the socket is created here and made writable for group (the
+// nginx worker group).
 func Listen(path, group string, log *slog.Logger) (*Listener, error) {
+	if c := activatedSocket(path, log); c != nil {
+		_ = c.SetReadBuffer(4 << 20)
+		return &Listener{path: path, conn: c, log: log, activated: true}, nil
+	}
 	if st, err := os.Lstat(path); err == nil {
 		if st.Mode()&os.ModeSocket == 0 {
 			return nil, fmt.Errorf("%s exists and is not a socket", path)
@@ -85,6 +97,38 @@ func Listen(path, group string, log *slog.Logger) (*Listener, error) {
 		return nil, err
 	}
 	return &Listener{path: path, conn: conn, log: log}, nil
+}
+
+// activatedSocket returns the unix datagram socket bound to path among the
+// file descriptors systemd passed (LISTEN_FDS), or nil.
+func activatedSocket(path string, log *slog.Logger) *net.UnixConn {
+	if os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) {
+		return nil
+	}
+	n, _ := strconv.Atoi(os.Getenv("LISTEN_FDS"))
+	// Programs started later (sudo nginx -t, certbot) must not see them.
+	os.Unsetenv("LISTEN_PID")
+	os.Unsetenv("LISTEN_FDS")
+	os.Unsetenv("LISTEN_FDNAMES")
+	return socketFromFDs(path, 3, n, log)
+}
+
+// socketFromFDs looks at descriptors first..first+n-1 (systemd starts at 3).
+func socketFromFDs(path string, first, n int, log *slog.Logger) *net.UnixConn {
+	for fd := first; fd < first+n; fd++ {
+		f := os.NewFile(uintptr(fd), "systemd-socket")
+		pc, err := net.FilePacketConn(f) // duplicates the descriptor
+		f.Close()
+		if err != nil {
+			continue
+		}
+		if uc, ok := pc.(*net.UnixConn); ok && uc.LocalAddr() != nil && uc.LocalAddr().String() == path {
+			return uc
+		}
+		log.Warn("ignoring unexpected socket from systemd", "fd", fd, "addr", pc.LocalAddr())
+		pc.Close()
+	}
+	return nil
 }
 
 // ShareSocket gives group read/write access to a socket file (mode 0660).
@@ -106,27 +150,43 @@ func ShareSocket(path, group string, log *slog.Logger) error {
 }
 
 // Serve reads events until ctx is cancelled. handle runs sequentially.
+//
+// Reading and handling are decoupled by a buffer: nginx sends without
+// blocking, so a datagram that does not fit in the kernel queue
+// (net.unix.max_dgram_qlen) is dropped. The reader only drains the socket;
+// parsing and handling happen in a second goroutine.
 func (l *Listener) Serve(ctx context.Context, handle func(context.Context, Event)) {
 	go func() {
 		<-ctx.Done()
 		l.conn.Close()
 	}()
+	raw := make(chan []byte, 65536)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for b := range raw {
+			ev, err := Parse(b)
+			if err != nil {
+				l.log.Warn("bad notification", "err", err, "raw", string(b[:min(len(b), 300)]))
+				continue
+			}
+			handle(ctx, ev)
+		}
+	}()
+	defer func() { close(raw); <-done }()
 	buf := make([]byte, 64<<10)
 	for {
 		n, _, err := l.conn.ReadFromUnix(buf)
 		if err != nil {
 			if ctx.Err() != nil {
-				os.Remove(l.path)
+				if !l.activated {
+					os.Remove(l.path)
+				}
 				return
 			}
 			l.log.Error("notify socket read", "err", err)
 			continue
 		}
-		ev, err := Parse(buf[:n])
-		if err != nil {
-			l.log.Warn("bad notification", "err", err, "raw", string(buf[:min(n, 300)]))
-			continue
-		}
-		handle(ctx, ev)
+		raw <- append([]byte(nil), buf[:n]...)
 	}
 }

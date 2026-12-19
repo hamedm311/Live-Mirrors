@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"livemirror/internal/alerts"
+	"livemirror/internal/backup"
 	"livemirror/internal/model"
 	"livemirror/internal/monitor"
 	"livemirror/internal/queue"
@@ -31,6 +32,7 @@ type Source struct {
 	Queue   *queue.Manager
 	Monitor *monitor.Monitor
 	Alerts  *alerts.Engine
+	Backups *backup.Manager
 }
 
 type Config struct {
@@ -179,6 +181,14 @@ func Gather(ctx context.Context, src Source) ([]byte, error) {
 		sample{lbl("version", src.Version, "goversion", runtime.Version()), 1})
 	w.family("livemirror_start_time_seconds", "gauge", "Unix time the daemon started.",
 		sample{nil, float64(src.Started.Unix())})
+	if src.Backups != nil {
+		if list, err := src.Backups.List(); err == nil && len(list) > 0 {
+			w.family("livemirror_last_backup_timestamp_seconds", "gauge", "Unix time of the newest database backup.",
+				sample{nil, float64(list[0].Time.Unix())})
+			w.family("livemirror_last_backup_size_bytes", "gauge", "Size of the newest database backup.",
+				sample{nil, float64(list[0].Size)})
+		}
+	}
 
 	per := func(f func(m model.Mirror) []sample) []sample {
 		var out []sample

@@ -128,7 +128,30 @@
 | `livemirror_origin_up` و `livemirror_origin_probe_duration_seconds` | سلامت مبدأ |
 | `livemirror_certificate_expiry_timestamp_seconds` | زمان انقضای گواهی |
 | `livemirror_alerts_firing{rule,severity}` و `livemirror_alert_notifications_total{channel,result}` | هشدارها و ارسال‌ها |
+| `livemirror_last_backup_timestamp_seconds` و `livemirror_last_backup_size_bytes` | زمان و حجم آخرین پشتیبان دیتابیس |
 | `livemirror_build_info` و `livemirror_start_time_seconds` | نسخه و زمان شروع سرویس |
+
+### فاز ۵: آماده‌سازی Production
+راهنمای کامل در **[docs/PRODUCTION.md](docs/PRODUCTION.md)** است: پیش‌نیازها، فایروال، تنظیم nginx، SELinux، انتقال قدم‌به‌قدم از dev به prod بدون قطعی (همراه با rollback)، نگهداری روزمره و نتایج تست بار.
+
+- **`livemirror doctor`:** کل نصب را بررسی می‌کند. برای هر مشکل، دستور رفع آن را هم نشان می‌دهد و اگر بررسی‌ای شکست بخورد، با کد خروج غیرصفر تمام می‌شود.
+  - سرویس‌ها و سوکت، sysctl، sudoers و helperها، `nginx -t` و بارگذاری include.
+  - مالکیت پوشه‌ی هر میرور و دسترسی nginx به آن، DNS (آیا به همین سرور اشاره می‌کند؟)، مبدأ و گواهی، تمدید خودکار.
+  - **تست end-to-end:** یک درخواست واقعی از nginx عبور داده می‌شود و رسیدن اعلان آن به daemon بررسی می‌شود.
+  - SELinux (ماژول، boolean، برچسب‌ها، AVC denialها)، همگامی ساعت، فایروال، هشدارها، پشتیبان‌ها و امنیت پنل.
+- **socket activation:** سوکت اعلان در اختیار `livemirror.socket` (systemd) است. ری‌استارت یا ارتقای daemon هیچ اعلانی را از بین نمی‌برد و پیام‌ها در صف می‌مانند.
+- **پشتیبان خودکار دیتابیس:**
+  - هر ۲۴ ساعت با `VACUUM INTO` انجام می‌شود و ۷ نسخه نگه داشته می‌شود. اگر شکست بخورد، هشدار `backup_failed` ارسال می‌شود.
+  - دستورها: `livemirror backup [list]` و `livemirror restore FILE` (با اعتبارسنجی، migration و نگه داشتن نسخه‌ی فعلی).
+  - در صفحه‌ی تنظیمات پنل هم یک کارت پشتیبان اضافه شده است.
+- **SELinux:**
+  - ماژول policy (`deploy/selinux/livemirror.te`) و اسکریپت `setup.sh` اضافه شده‌اند. برچسب پوشه‌ی میرورهای جدید به‌طور خودکار تنظیم می‌شود (helper `livemirror-selinux`).
+  - ماژول روی policy واقعی AlmaLinux 9 کامپایل و link شده است. چون SELinux روی سرور dev غیرفعال است، اجرای اول روی prod را در حالت permissive انجام دهید (جزئیات در راهنما).
+- **کرنل:** `net.unix.max_dgram_qlen=8192`. در ترافیک انفجاری، صف پیش‌فرض ۵۱۲ پیامی پر می‌شد و اعلان‌ها از دست می‌رفتند.
+- **ابزار تست بار `cmd/lmbench`:** شامل یک مبدأ مصنوعی و یک تولیدکننده‌ی بار است. نتایج روی dev:
+  - حدود ۶۰ هزار HIT در ثانیه با p99 حدود ۵ میلی‌ثانیه.
+  - ۲۰ هزار MISS در ۱۴ ثانیه دانلود و ذخیره شد.
+  - ۱۰۰ درخواست همزمان برای یک فایل فقط ۱ دانلود ایجاد کرد.
 
 ## نصب و ارتقا
 
@@ -162,6 +185,15 @@ sudo livemirror mirror cert directadmin issue   # صدور گواهی از خط 
 
 بخش `certs`:
 - `email`: ایمیل اختیاری برای Let's Encrypt.
+
+### عملیات
+
+```bash
+sudo livemirror doctor                 # بررسی کامل نصب (قبل و بعد از هر تغییر مهم)
+sudo livemirror backup                 # پشتیبان فوری؛ backup list برای فهرست
+sudo livemirror restore FILE           # بازگردانی (سرویس چند ثانیه متوقف می‌شود)
+sudo systemctl stop livemirror.socket livemirror    # توقف کامل (فقط service کافی نیست)
+```
 
 ### هشدار و سلامت از خط فرمان
 
@@ -238,7 +270,10 @@ sudo livemirror mirror set directadmin -tls-cert ... -tls-key ...
 | `/var/lib/livemirror/nginx-backups/` | بکاپ کانفیگ‌ها قبل از هر تغییر |
 | `/etc/nginx/livemirror/sites/<id>.conf` | server block تولیدشده. **دستی ویرایش نکنید.** |
 | `/etc/nginx/conf.d/livemirror.conf` | log_format و map مشترک |
-| `/run/livemirror/notify.sock` | اعلان MISS از nginx به daemon (گروه nginx، ‎0660) |
+| `/run/livemirror/notify.sock` | اعلان درخواست‌ها از nginx به daemon (در اختیار `livemirror.socket`، گروه nginx، ‎0660) |
+| `/etc/sysctl.d/90-livemirror.conf` | صف سوکت datagram (`net.unix.max_dgram_qlen`) |
+| `/var/lib/livemirror/db-backups/` | پشتیبان‌های دیتابیس (`livemirror-<UTC>.db`) |
+| `/usr/local/libexec/livemirror/livemirror-selinux` | helper برچسب SELinux پوشه‌ی میرورها |
 | `/run/livemirror/admin.sock` | API مدیریتی برای CLI (فقط root و livemirror) |
 | `/var/lib/livemirror/panel-tls/` | گواهی self-signed پنل |
 | `/usr/local/libexec/livemirror/livemirror-cert` | helper صدور گواهی (اجرا با sudo) |
@@ -249,9 +284,9 @@ sudo livemirror mirror set directadmin -tls-cert ... -tls-key ...
 
 ## نکات عملیاتی
 
-- **ری‌استارت daemon:** بعد از هر ری‌استارت، هر worker در nginx اولین اعلانش را از دست می‌دهد (`send() to syslog failed` در error log) و بعد دوباره وصل می‌شود. اگر آن اعلان یک MISS باشد، درخواست بعدی دوباره فایل را در صف قرار می‌دهد.
+- **ری‌استارت daemon:** سوکت در اختیار systemd است، پس اعلان‌ها در زمان ری‌استارت از دست نمی‌روند. فقط اگر یک worker در nginx در همان فاصله‌ی کوتاه بیش از حدود ۱۵۰ درخواست ثبت کند، اعلان‌های اضافه از دست می‌روند (جزئیات در docs/PRODUCTION.md).
 - **فایل‌های بدون بازبینی:** برای فایلی که بازبینی‌اش `0` است، `files refresh -check` عملاً کاری نمی‌کند. برای گرفتن نسخه‌ی تازه از `files refresh` استفاده کنید.
-- **بکاپ دیتابیس:** قبل از ارتقا، دیتابیس را در `/var/lib/livemirror/db-backups/` کپی کنید. migrationها خودکار اجرا می‌شوند.
+- **بکاپ دیتابیس:** هر روز به‌طور خودکار گرفته می‌شود. قبل از ارتقا هم `livemirror backup` را اجرا کنید. migrationها خودکار اجرا می‌شوند.
 
 ## تست
 
@@ -266,4 +301,4 @@ make race     # همراه با race detector
 - [x] **فاز ۲:** بازبینی فایل‌های تغییرکرده، قوانین، سهمیه و LRU، حداقل فضای آزاد، پهنای باند، لغو job، آمار روزانه
 - [x] **فاز ۳:** پنل وب روی IP:Port با ورود امن، داشبورد زنده، مدیریت میرورها، صف و فایل‌ها، و صدور SSL
 - [x] **فاز ۴:** مانیتورینگ و هشدار قابل تنظیم (تلگرام، ایمیل یا وب‌هوک) و Prometheus
-- [ ] **فاز ۵:** آماده‌سازی prod (SELinux، تست بار، مستندات انتقال)
+- [x] **فاز ۵:** آماده‌سازی prod: doctor، socket activation، پشتیبان خودکار، SELinux، تست بار و راهنمای انتقال

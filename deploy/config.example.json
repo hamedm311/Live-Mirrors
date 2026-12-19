@@ -50,6 +50,12 @@
     "helper": ["sudo", "-n", "/usr/local/libexec/livemirror/livemirror-cert"],
     "email": ""
   },
+  "selinux_helper": ["sudo", "-n", "/usr/local/libexec/livemirror/livemirror-selinux"],
+  "backup": {
+    "dir": "/var/lib/livemirror/db-backups",
+    "interval": "24h",
+    "keep": 7
+  },
   "metrics": {
     "listen": "127.0.0.1:9686",
     "token": "",

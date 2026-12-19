@@ -43,6 +43,7 @@ const (
 	RuleCertExpiry   = "cert_expiry"
 	RuleNginxFailed  = "nginx_failed"
 	RuleDaemonStart  = "daemon_start"
+	RuleBackupFailed = "backup_failed"
 )
 
 // Channel types.
@@ -129,6 +130,7 @@ type Rules struct {
 	CertExpiry   CertExpiryRule   `json:"cert_expiry"`
 	NginxFailed  RuleBase         `json:"nginx_failed"`
 	DaemonStart  RuleBase         `json:"daemon_start"`
+	BackupFailed RuleBase         `json:"backup_failed"`
 }
 
 // Base returns the common part of a rule by name.
@@ -148,6 +150,8 @@ func (r *Rules) Base(name string) (RuleBase, bool) {
 		return r.NginxFailed, true
 	case RuleDaemonStart:
 		return r.DaemonStart, true
+	case RuleBackupFailed:
+		return r.BackupFailed, true
 	}
 	return RuleBase{}, false
 }
@@ -179,6 +183,7 @@ func Default() Config {
 			CertExpiry:   CertExpiryRule{RuleBase{true, Warning}, 14},
 			NginxFailed:  RuleBase{true, Critical},
 			DaemonStart:  RuleBase{true, Info},
+			BackupFailed: RuleBase{true, Warning},
 		},
 	}
 }
@@ -195,7 +200,7 @@ func (c *Config) Validate() error {
 	}
 	r := &c.Rules
 	for _, name := range []string{RuleDiskLow, RuleJobFailures, RuleOriginDown, RuleQueueBacklog, RuleCertExpiry,
-		RuleNginxFailed, RuleDaemonStart} {
+		RuleNginxFailed, RuleDaemonStart, RuleBackupFailed} {
 		if b, _ := r.Base(name); !b.Severity.valid() {
 			bad("%s: severity must be info, warning or critical", name)
 		}

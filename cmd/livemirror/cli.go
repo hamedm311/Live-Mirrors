@@ -50,6 +50,10 @@ func runCLI(g globals, args []string) error {
 		return cmdAlerts(g, c, args[1:])
 	case "health":
 		return cmdHealth(g, c, args[1:])
+	case "backup":
+		return cmdBackup(g, c, args[1:])
+	case "doctor":
+		return cmdDoctor(g, c, args[1:])
 	}
 	return fmt.Errorf("unknown command %q (see livemirror help)", args[0])
 }

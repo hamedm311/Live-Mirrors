@@ -1,0 +1,23 @@
+# LiveMirror SELinux policy module (targeted policy, AlmaLinux/RHEL 9).
+#
+# nginx runs as httpd_t. Everything it needs for LiveMirror is covered by
+# file labels and a boolean (see setup.sh), except reporting requests to the
+# daemon: nginx writes syslog datagrams to /run/livemirror/notify.sock,
+# labelled httpd_var_run_t. The socket is created by systemd
+# (livemirror.socket) with the context of the service it activates; the
+# daemon is a third-party binary in /usr/local/bin and runs as
+# unconfined_service_t.
+module livemirror 1.0;
+
+require {
+	type httpd_t;
+	type httpd_var_run_t;
+	type unconfined_service_t;
+	class dir { getattr search };
+	class sock_file { getattr write };
+	class unix_dgram_socket sendto;
+}
+
+allow httpd_t httpd_var_run_t:dir { getattr search };
+allow httpd_t httpd_var_run_t:sock_file { getattr write };
+allow httpd_t unconfined_service_t:unix_dgram_socket sendto;

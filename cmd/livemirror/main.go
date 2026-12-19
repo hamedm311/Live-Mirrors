@@ -88,6 +88,11 @@ Monitoring and alerts:
   alerts config get             print the alert config (secrets masked)
   alerts config set FILE|-      replace it (masked secrets keep their stored value)
 
+Operations:
+  doctor                        check the whole installation (run as root)
+  backup [list]                 write a database backup now / list backups
+  restore [-yes] FILE           replace the database with a backup (root; restarts livemirror)
+
 Other:
   version
 
@@ -115,6 +120,8 @@ func main() {
 	switch args[0] {
 	case "serve":
 		err = cmdServe(g, args[1:])
+	case "restore":
+		err = cmdRestore(g, args[1:])
 	case "version":
 		fmt.Println(version)
 	case "help", "-h", "--help":
