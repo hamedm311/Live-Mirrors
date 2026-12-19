@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/time/rate"
 )
 
 type Config struct {
@@ -67,6 +69,21 @@ type Request struct {
 	TmpDir   string // <root>/.lm-tmp (same filesystem as Dest)
 	MaxSize  int64  // 0 = unlimited
 	Progress func(done, total int64)
+	// Limiters throttle the transfer (global, per mirror); all must allow it.
+	Limiters []*rate.Limiter
+	// Reserve is called once the size is known with the bytes still to be
+	// written; an error aborts the download (e.g. quota or disk full).
+	Reserve func(need int64) error
+}
+
+// NewLimiter builds a byte-rate limiter usable in Request.Limiters
+// (nil for unlimited).
+func NewLimiter(bytesPerSec int64) *rate.Limiter {
+	if bytesPerSec <= 0 {
+		return nil
+	}
+	burst := min(max(bytesPerSec/4, 16<<10), 256<<10)
+	return rate.NewLimiter(rate.Limit(bytesPerSec), int(burst))
 }
 
 type Result struct {
@@ -93,6 +110,9 @@ func (e *Error) Error() string {
 	return e.Err.Error()
 }
 func (e *Error) Unwrap() error { return e.Err }
+
+// NewError classifies err for the queue (used by Reserve callbacks).
+func NewError(permanent bool, err error) error { return &Error{Permanent: permanent, Err: err} }
 
 func permanent(status int, format string, a ...any) error {
 	return &Error{Permanent: true, HTTPStatus: status, Err: fmt.Errorf(format, a...)}
@@ -214,6 +234,15 @@ func (f *Fetcher) download(parent context.Context, r Request, partPath, metaPath
 	if r.MaxSize > 0 && total > r.MaxSize {
 		return nil, permanent(resp.StatusCode, "file size %d exceeds the mirror limit %d", total, r.MaxSize)
 	}
+	if r.Reserve != nil && total >= 0 {
+		if err := r.Reserve(total - start); err != nil {
+			var fe *Error
+			if errors.As(err, &fe) {
+				return nil, err
+			}
+			return nil, transient(0, "%w", err)
+		}
+	}
 
 	flags := os.O_WRONLY | os.O_CREATE
 	if start == 0 {
@@ -249,10 +278,28 @@ func (f *Fetcher) download(parent context.Context, r Request, partPath, metaPath
 	if r.Progress != nil {
 		r.Progress(done, total)
 	}
-	buf := make([]byte, 256<<10)
+	chunk := 256 << 10
+	var limiters []*rate.Limiter
+	for _, l := range r.Limiters {
+		if l != nil {
+			limiters = append(limiters, l)
+			chunk = min(chunk, l.Burst())
+		}
+	}
+	buf := make([]byte, chunk)
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			stall.Reset(f.cfg.StallTimeout)
+			for _, l := range limiters {
+				if werr := l.WaitN(ctx, n); werr != nil {
+					closeFH()
+					if parent.Err() != nil {
+						return nil, parent.Err()
+					}
+					return nil, transient(0, "rate limiter: %w", werr)
+				}
+			}
 			stall.Reset(f.cfg.StallTimeout)
 			if _, werr := fh.Write(buf[:n]); werr != nil {
 				closeFH()
@@ -311,11 +358,17 @@ func finalize(partPath, dest string, res *Result) error {
 		_ = os.Chtimes(partPath, res.LastModified, res.LastModified)
 	}
 	dir := filepath.Dir(dest)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return permanent(0, "create directory %s: %w", dir, err)
+	var err2 error
+	for range 3 { // an eviction may prune the (empty) directory in between
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return permanent(0, "create directory %s: %w", dir, err)
+		}
+		if err2 = os.Rename(partPath, dest); err2 == nil || !errors.Is(err2, os.ErrNotExist) {
+			break
+		}
 	}
-	if err := os.Rename(partPath, dest); err != nil {
-		return permanent(0, "move into place: %w", err)
+	if err2 != nil {
+		return permanent(0, "move into place: %w", err2)
 	}
 	if d, err := os.Open(dir); err == nil {
 		_ = d.Sync()
@@ -391,4 +444,86 @@ func readMeta(p string) (partMeta, error) {
 func writeMeta(p string, m partMeta) error {
 	b, _ := json.Marshal(m)
 	return os.WriteFile(p, b, 0o644)
+}
+
+// Known is what we stored about a file, used to revalidate it.
+type Known struct {
+	ETag         string
+	LastModified time.Time
+	Size         int64
+}
+
+type CheckResult struct {
+	Changed      bool
+	Gone         bool // 404/410 on the origin
+	HTTPStatus   int
+	ETag         string
+	LastModified time.Time
+	Size         int64 // -1 when unknown
+}
+
+// Check asks the origin whether a stored file changed, transferring at most
+// one byte: a conditional GET (If-None-Match / If-Modified-Since) combined
+// with Range: bytes=0-0, so an unchanged file costs a 304 and a changed one
+// reveals its new size via Content-Range.
+func (f *Fetcher) Check(ctx context.Context, url string, k Known) (*CheckResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, f.cfg.HeaderTimeout+f.cfg.ConnectTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, permanent(0, "build request: %w", err)
+	}
+	req.Header.Set("User-Agent", f.cfg.UserAgent)
+	req.Header.Set("Accept-Encoding", "identity")
+	req.Header.Set("Range", "bytes=0-0")
+	if k.ETag != "" {
+		req.Header.Set("If-None-Match", k.ETag)
+	}
+	if !k.LastModified.IsZero() {
+		req.Header.Set("If-Modified-Since", k.LastModified.UTC().Format(http.TimeFormat))
+	}
+	resp, err := f.client.Do(req)
+	if err != nil {
+		return nil, transient(0, "request failed: %w", err)
+	}
+	// Never read the body: a server ignoring Range would send the whole file.
+	resp.Body.Close()
+
+	res := &CheckResult{HTTPStatus: resp.StatusCode, Size: -1, ETag: resp.Header.Get("ETag")}
+	if t, err := http.ParseTime(resp.Header.Get("Last-Modified")); err == nil {
+		res.LastModified = t
+	}
+	switch resp.StatusCode {
+	case http.StatusNotModified:
+		return res, nil
+	case http.StatusOK:
+		res.Size = resp.ContentLength
+	case http.StatusPartialContent:
+		if _, total, ok := parseContentRange(resp.Header.Get("Content-Range")); ok {
+			res.Size = total
+		}
+	case http.StatusRequestedRangeNotSatisfiable: // empty file on the origin
+		res.Size = 0
+	case http.StatusNotFound, http.StatusGone:
+		res.Gone = true
+		return res, nil
+	default:
+		return nil, classifyStatus(resp.StatusCode)
+	}
+	res.Changed = changed(k, res)
+	return res, nil
+}
+
+func changed(k Known, r *CheckResult) bool {
+	if k.Size >= 0 && r.Size >= 0 && k.Size != r.Size {
+		return true
+	}
+	strip := func(e string) string { return strings.TrimPrefix(e, "W/") }
+	if k.ETag != "" && r.ETag != "" {
+		return strip(k.ETag) != strip(r.ETag)
+	}
+	if !k.LastModified.IsZero() && !r.LastModified.IsZero() {
+		return !k.LastModified.Equal(r.LastModified)
+	}
+	return false // no validator to compare and same (or unknown) size
 }

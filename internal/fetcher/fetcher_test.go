@@ -210,3 +210,45 @@ func TestParseContentRange(t *testing.T) {
 		t.Error("accepted bad unit")
 	}
 }
+
+func TestCheck(t *testing.T) {
+	srv := serveFile(t)
+	defer srv.Close()
+	f := newFetcher()
+	url := srv.URL + "/services/ioncube_14.4.0/file.tar.gz"
+	lm := time.Date(2025, 1, 31, 0, 0, 17, 0, time.UTC)
+
+	res, err := f.Check(context.Background(), url, Known{ETag: `"abc123"`, LastModified: lm, Size: int64(len(payload))})
+	if err != nil || res.Changed || res.HTTPStatus != 304 {
+		t.Fatalf("unchanged: %+v %v", res, err)
+	}
+	res, err = f.Check(context.Background(), url, Known{ETag: `"old"`, Size: int64(len(payload))})
+	if err != nil || !res.Changed || res.Size != int64(len(payload)) {
+		t.Fatalf("etag changed: %+v %v", res, err)
+	}
+	res, err = f.Check(context.Background(), url, Known{Size: 10})
+	if err != nil || !res.Changed {
+		t.Fatalf("size changed: %+v %v", res, err)
+	}
+	res, err = f.Check(context.Background(), srv.URL+"/gone", Known{Size: 1})
+	if err != nil || !res.Gone {
+		t.Fatalf("gone: %+v %v", res, err)
+	}
+	if _, err = f.Check(context.Background(), srv.URL+"/boom", Known{Size: 1}); err == nil {
+		t.Fatal("5xx must be an error")
+	}
+}
+
+func TestReserveRejects(t *testing.T) {
+	srv := serveFile(t)
+	defer srv.Close()
+	root := t.TempDir()
+	var need int64
+	_, err := newFetcher().Fetch(context.Background(), Request{URL: srv.URL + "/services/ioncube_14.4.0/file.tar.gz",
+		Dest: filepath.Join(root, "f"), TmpDir: filepath.Join(root, ".lm-tmp"),
+		Reserve: func(n int64) error { need = n; return NewError(false, errors.New("disk full")) }})
+	var fe *Error
+	if !errors.As(err, &fe) || fe.Permanent || need != int64(len(payload)) {
+		t.Fatalf("%v need=%d", err, need)
+	}
+}

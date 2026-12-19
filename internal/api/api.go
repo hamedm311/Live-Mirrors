@@ -54,6 +54,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/jobs", s.listJobs)
 	mux.HandleFunc("GET /api/v1/jobs/active", s.activeJobs)
 	mux.HandleFunc("POST /api/v1/jobs/{id}/retry", s.retryJob)
+	mux.HandleFunc("POST /api/v1/jobs/{id}/cancel", s.cancelJob)
+	mux.HandleFunc("GET /api/v1/files", s.listFiles)
+	mux.HandleFunc("POST /api/v1/mirrors/{id}/files/delete", s.deleteFiles)
+	mux.HandleFunc("POST /api/v1/mirrors/{id}/files/refresh", s.refreshFiles)
+	mux.HandleFunc("POST /api/v1/mirrors/{id}/reconcile", s.reconcile)
+	mux.HandleFunc("GET /api/v1/disk", s.disk)
+	mux.HandleFunc("GET /api/v1/traffic", s.traffic)
 	return s.middleware(mux)
 }
 
@@ -125,18 +132,9 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	c := s.Queue.Counters()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"mirrors": st,
-		"since_start": map[string]int64{
-			"notifications": c.Notifications.Load(),
-			"ignored":       c.Ignored.Load(),
-			"enqueued":      c.Enqueued.Load(),
-			"completed":     c.Completed.Load(),
-			"failed":        c.Failed.Load(),
-			"retried":       c.Retried.Load(),
-			"bytes_fetched": c.BytesFetched.Load(),
-		},
+		"mirrors":        st,
+		"since_start":    s.Queue.Counters().Snapshot(),
 		"active":         s.Queue.Active(),
 		"uptime_seconds": int64(time.Since(s.started).Seconds()),
 	})
@@ -180,6 +178,16 @@ type MirrorInput struct {
 	MaxFileSize    *int64   `json:"max_file_size,omitempty"`
 	TLSCert        *string  `json:"tls_cert,omitempty"`
 	TLSKey         *string  `json:"tls_key,omitempty"`
+
+	RevalidateAfter *model.Duration `json:"revalidate_after,omitempty"`
+	MaxDiskBytes    *int64          `json:"max_disk_bytes,omitempty"`
+	MaxBandwidth    *int64          `json:"max_bandwidth,omitempty"`
+	Rules           *[]model.Rule   `json:"rules,omitempty"`
+}
+
+// affectsSchedule reports whether the update changes revalidation or storage policy.
+func (in MirrorInput) affectsSchedule() bool {
+	return in.RevalidateAfter != nil || in.Rules != nil || in.MaxDiskBytes != nil
 }
 
 func (in MirrorInput) applyTo(m *model.Mirror) {
@@ -207,6 +215,18 @@ func (in MirrorInput) applyTo(m *model.Mirror) {
 	if in.TLSKey != nil {
 		m.TLSKey = *in.TLSKey
 	}
+	if in.RevalidateAfter != nil {
+		m.RevalidateAfter = *in.RevalidateAfter
+	}
+	if in.MaxDiskBytes != nil {
+		m.MaxDiskBytes = *in.MaxDiskBytes
+	}
+	if in.MaxBandwidth != nil {
+		m.MaxBandwidth = *in.MaxBandwidth
+	}
+	if in.Rules != nil {
+		m.Rules = *in.Rules
+	}
 }
 
 type mutationResult struct {
@@ -220,7 +240,7 @@ func (s *Server) createMirror(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	m := model.Mirror{Enabled: true}
+	m := model.Mirror{Enabled: true, RevalidateAfter: model.DefaultRevalidate}
 	if in.ID != nil {
 		m.ID = *in.ID
 	}
@@ -316,6 +336,9 @@ func (s *Server) updateMirror(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.Queue.ReloadMirrors(ctx)
+	if in.affectsSchedule() {
+		go s.Queue.RecomputeChecks(context.WithoutCancel(ctx), m.ID)
+	}
 	s.Log.Info("mirror updated", "mirror", m.ID)
 	writeJSON(w, http.StatusOK, mutationResult{Mirror: &m, Nginx: res})
 }
@@ -486,7 +509,7 @@ func (s *Server) prefetch(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]result, 0, len(in.Paths))
 	for _, p := range in.Paths {
-		o, err := s.Queue.Enqueue(r.Context(), id, p, "manual", in.Force)
+		o, err := s.Queue.Enqueue(r.Context(), id, p, queue.EnqueueOptions{Reason: queue.ReasonManual, Force: in.Force})
 		if errors.Is(err, queue.ErrUnknownMirror) {
 			writeErr(w, http.StatusNotFound, err)
 			return
@@ -539,6 +562,150 @@ func (s *Server) retryJob(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.Queue.ReloadMirrors(r.Context()) // also wakes the dispatcher
 	writeJSON(w, http.StatusOK, map[string]any{"retried": id})
+}
+
+func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid job id"))
+		return
+	}
+	if err := s.Queue.Cancel(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			err = fmt.Errorf("%w: only queued or running jobs can be cancelled", store.ErrConflict)
+		}
+		writeErr(w, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cancelled": id})
+}
+
+// ------------------------------------------------------------------ files
+
+func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := store.FileFilter{MirrorID: q.Get("mirror"), Search: q.Get("q"), Sort: q.Get("sort")}
+	f.Limit, _ = strconv.Atoi(q.Get("limit"))
+	f.Offset, _ = strconv.Atoi(q.Get("offset"))
+	files, total, err := s.Store.ListFiles(r.Context(), f)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"total": total, "files": files})
+}
+
+type pathsBody struct {
+	Paths []string `json:"paths"`
+	// CheckOnly (refresh): only revalidate now instead of downloading again.
+	CheckOnly bool `json:"check_only,omitempty"`
+}
+
+type pathResult struct {
+	Path    string `json:"path"`
+	Outcome string `json:"outcome,omitempty"`
+	Bytes   int64  `json:"bytes,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+func (s *Server) readPaths(w http.ResponseWriter, r *http.Request) (pathsBody, bool) {
+	var in pathsBody
+	if err := decode(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return in, false
+	}
+	if len(in.Paths) == 0 || len(in.Paths) > 10000 {
+		writeErr(w, http.StatusBadRequest, errors.New("paths must contain 1 to 10000 entries"))
+		return in, false
+	}
+	if _, err := s.Store.GetMirror(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, statusFor(err), err)
+		return in, false
+	}
+	return in, true
+}
+
+func (s *Server) deleteFiles(w http.ResponseWriter, r *http.Request) {
+	in, ok := s.readPaths(w, r)
+	if !ok {
+		return
+	}
+	out := make([]pathResult, 0, len(in.Paths))
+	for _, p := range in.Paths {
+		size, err := s.Queue.DeleteFile(r.Context(), r.PathValue("id"), p)
+		res := pathResult{Path: p, Outcome: "deleted", Bytes: size}
+		if err != nil {
+			res = pathResult{Path: p, Error: err.Error()}
+		}
+		out = append(out, res)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) refreshFiles(w http.ResponseWriter, r *http.Request) {
+	in, ok := s.readPaths(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	out := make([]pathResult, 0, len(in.Paths))
+	for _, p := range in.Paths {
+		res := pathResult{Path: p}
+		if in.CheckOnly {
+			if err := s.Queue.ScheduleCheck(r.Context(), id, p); err != nil {
+				res.Error = err.Error()
+			} else {
+				res.Outcome = "check_scheduled"
+			}
+		} else {
+			o, err := s.Queue.Enqueue(r.Context(), id, p, queue.EnqueueOptions{Reason: queue.ReasonRefresh, Refresh: true})
+			res.Outcome = string(o)
+			if err != nil {
+				res.Error = err.Error()
+			}
+		}
+		out = append(out, res)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) reconcile(w http.ResponseWriter, r *http.Request) {
+	res, err := s.Queue.Reconcile(r.Context(), r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, queue.ErrUnknownMirror) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) disk(w http.ResponseWriter, r *http.Request) {
+	d, err := s.Queue.DiskUsage(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if d == nil {
+		d = []queue.MirrorDisk{}
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+func (s *Server) traffic(w http.ResponseWriter, r *http.Request) {
+	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	if days <= 0 || days > 3660 {
+		days = 30
+	}
+	since := time.Now().AddDate(0, 0, -(days - 1)).Format("2006-01-02")
+	t, err := s.Store.Traffic(r.Context(), r.URL.Query().Get("mirror"), since)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
 }
 
 func statusFor(err error) int {

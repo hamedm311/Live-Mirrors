@@ -19,6 +19,7 @@ import (
 )
 
 // Event is the JSON body produced by the livemirror_notify log_format.
+// Cache is "HIT" (served from disk) or "MISS" (proxied from the origin).
 type Event struct {
 	Version  int    `json:"v"`
 	Server   string `json:"server"`
@@ -26,6 +27,16 @@ type Event struct {
 	URI      string `json:"uri"`
 	Upstream string `json:"upstream"`
 	Status   string `json:"status"`
+	Cache    string `json:"cache"`
+	Bytes    string `json:"bytes"`
+}
+
+func (e Event) IsHit() bool { return e.Cache == "HIT" }
+
+// BytesSent parses the bytes field (0 when absent).
+func (e Event) BytesSent() int64 {
+	n, _ := strconv.ParseInt(e.Bytes, 10, 64)
+	return max(n, 0)
 }
 
 // Parse extracts the event from a syslog line such as

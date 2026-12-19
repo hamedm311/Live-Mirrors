@@ -172,9 +172,14 @@ server {
     }
 
     # HIT: the file is already on local disk.
+    # HITs are reported too (aggregated in memory by the daemon) for LRU
+    # eviction and statistics.
     location / {
         try_files $uri @livemirror_origin;
         add_header X-LiveMirror-Cache HIT always;
+
+        access_log "{{.AccessLog}}" livemirror_main;
+        access_log syslog:server=unix:{{.NotifySocket}},facility=local7,severity=info,tag=livemirror,nohostname livemirror_notify if=$livemirror_hit;
     }
 
     # MISS: stream from the origin right away and notify LiveMirror, which

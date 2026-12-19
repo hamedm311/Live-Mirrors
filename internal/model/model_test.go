@@ -48,3 +48,44 @@ func TestNormalizeRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestRules(t *testing.T) {
+	ten := Duration(10 * 60e9)
+	m := Mirror{ID: "x1", Domains: []string{"a.example.com"}, Origin: "https://o.example.com", Root: "/srv/x1",
+		RevalidateAfter: DefaultRevalidate,
+		Rules:           []Rule{{Match: "/latest/", NoStore: true}, {Match: "*.txt", Revalidate: &ten}, {Match: "/services/*/x.tgz", Revalidate: new(Duration)}}}
+	if err := m.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]Policy{
+		"/latest/a.tgz":       {NoStore: true, Revalidate: DefaultRevalidate.D()},
+		"/a/versions.txt":     {Revalidate: ten.D()},
+		"/services/all/x.tgz": {Revalidate: 0},
+		"/services/a/b/x.tgz": {Revalidate: DefaultRevalidate.D()},
+		"/other.tgz":          {Revalidate: DefaultRevalidate.D()},
+	}
+	for p, want := range cases {
+		if got := m.Policy(p); got != want {
+			t.Errorf("%s: %+v want %+v", p, got, want)
+		}
+	}
+	r, err := ParseRule("*.txt:10m")
+	if err != nil || r.Revalidate == nil || r.Revalidate.D().Minutes() != 10 {
+		t.Fatal(r, err)
+	}
+	if r, err := ParseRule("/latest/:nostore"); err != nil || !r.NoStore {
+		t.Fatal(r, err)
+	}
+	if d, err := ParseDuration("7d"); err != nil || d.D().Hours() != 168 {
+		t.Fatal(d, err)
+	}
+	bad := m
+	bad.Rules = []Rule{{Match: "[bad"}}
+	if bad.Normalize() == nil {
+		t.Error("bad pattern accepted")
+	}
+	bad.Rules, bad.RevalidateAfter = nil, Duration(5e9)
+	if bad.Normalize() == nil {
+		t.Error("revalidate below 1m accepted")
+	}
+}

@@ -30,7 +30,9 @@ type env struct {
 	done chan struct{}
 }
 
-func setup(t *testing.T, handler http.HandlerFunc) *env {
+func setup(t *testing.T, handler http.HandlerFunc) *env { return setupWith(t, handler, nil, nil) }
+
+func setupWith(t *testing.T, handler http.HandlerFunc, cfgFn func(*Config), mirFn func(*model.Mirror)) *env {
 	t.Helper()
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -47,6 +49,9 @@ func setup(t *testing.T, handler http.HandlerFunc) *env {
 	root := filepath.Join(dir, "mirror")
 	os.MkdirAll(root, 0o755)
 	m := model.Mirror{ID: "da", Domains: []string{"directadmin.hostbaran.com"}, Origin: srv.URL, Root: root, Enabled: true}
+	if mirFn != nil {
+		mirFn(&m)
+	}
 	if err := m.Normalize(); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +59,12 @@ func setup(t *testing.T, handler http.HandlerFunc) *env {
 		t.Fatal(err)
 	}
 	f := fetcher.New(fetcher.Config{UserAgent: "t", ConnectTimeout: time.Second, HeaderTimeout: 5 * time.Second, StallTimeout: 5 * time.Second})
-	q := New(Config{Workers: 4, MaxAttempts: 3, NegativeTTL: time.Minute}, st, f, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	cfg := Config{Workers: 4, MaxAttempts: 3, NegativeTTL: time.Minute, RevalidateWorkers: 2,
+		Disk: DiskConfig{CheckInterval: time.Hour, EvictMinAge: 10 * time.Minute}}
+	if cfgFn != nil {
+		cfgFn(&cfg)
+	}
+	q := New(cfg, st, f, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err := q.ReloadMirrors(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -119,13 +129,13 @@ func TestMissDownloadsOnceToSamePath(t *testing.T) {
 		t.Errorf("miss_count %d, want 50", j.MissCount)
 	}
 	// Once on disk, further misses (e.g. raced in nginx) are ignored.
-	out, err := e.q.Enqueue(context.Background(), "da", filePath, "miss", false)
+	out, err := e.q.Enqueue(context.Background(), "da", filePath, EnqueueOptions{Reason: "miss"})
 	if err != nil || out != store.OutcomeExists {
 		t.Errorf("after download: %v %v", out, err)
 	}
 	// Deleting the file makes the next miss fetch it again.
 	os.Remove(filepath.Join(e.root, filePath))
-	out, _ = e.q.Enqueue(context.Background(), "da", filePath, "miss", true)
+	out, _ = e.q.Enqueue(context.Background(), "da", filePath, EnqueueOptions{Reason: "miss", Force: true})
 	if out != store.OutcomeRequeued {
 		t.Errorf("after delete: %v", out)
 	}
@@ -134,12 +144,12 @@ func TestMissDownloadsOnceToSamePath(t *testing.T) {
 
 func TestNotFoundIsNegativelyCached(t *testing.T) {
 	e := setup(t, func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
-	e.q.Enqueue(context.Background(), "da", "/missing.tgz", "miss", false)
+	e.q.Enqueue(context.Background(), "da", "/missing.tgz", EnqueueOptions{Reason: "miss"})
 	j := waitStatus(t, e.st, "/missing.tgz", model.JobFailed)
 	if j.HTTPStatus != 404 || j.Attempts != 1 {
 		t.Errorf("%+v", j)
 	}
-	out, _ := e.q.Enqueue(context.Background(), "da", "/missing.tgz", "miss", true)
+	out, _ := e.q.Enqueue(context.Background(), "da", "/missing.tgz", EnqueueOptions{Reason: "miss", Force: true})
 	if out != store.OutcomeRequeued {
 		t.Errorf("force should requeue, got %v", out)
 	}
@@ -147,7 +157,7 @@ func TestNotFoundIsNegativelyCached(t *testing.T) {
 	e.q.recentMu.Lock()
 	e.q.recent = map[string]time.Time{}
 	e.q.recentMu.Unlock()
-	out, _ = e.q.Enqueue(context.Background(), "da", "/missing.tgz", "miss", false)
+	out, _ = e.q.Enqueue(context.Background(), "da", "/missing.tgz", EnqueueOptions{Reason: "miss"})
 	if out != store.OutcomeSuppressed {
 		t.Errorf("within negative TTL want suppressed, got %v", out)
 	}
@@ -155,7 +165,7 @@ func TestNotFoundIsNegativelyCached(t *testing.T) {
 
 func TestTransientErrorIsRetriedLater(t *testing.T) {
 	e := setup(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(502) })
-	e.q.Enqueue(context.Background(), "da", "/x.tgz", "miss", false)
+	e.q.Enqueue(context.Background(), "da", "/x.tgz", EnqueueOptions{Reason: "miss"})
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		jobs, _, _ := e.st.ListJobs(context.Background(), store.JobFilter{})
@@ -172,12 +182,12 @@ func TestTransientErrorIsRetriedLater(t *testing.T) {
 func TestRejectsBadInput(t *testing.T) {
 	e := setup(t, func(w http.ResponseWriter, r *http.Request) {})
 	for _, p := range []string{"/a/../../etc/passwd", "/dir/", "/.lm-tmp/x"} {
-		if _, err := e.q.Enqueue(context.Background(), "da", p, "miss", false); err == nil {
+		if _, err := e.q.Enqueue(context.Background(), "da", p, EnqueueOptions{Reason: "miss"}); err == nil {
 			t.Errorf("%q accepted", p)
 		}
 	}
 	e.q.HandleNotify(context.Background(), notify.Event{Server: "evil.example.com", URI: "/x"})
-	if _, err := e.q.Enqueue(context.Background(), "nope", "/x", "miss", false); err != ErrUnknownMirror {
+	if _, err := e.q.Enqueue(context.Background(), "nope", "/x", EnqueueOptions{Reason: "miss"}); err != ErrUnknownMirror {
 		t.Errorf("unknown mirror: %v", err)
 	}
 	jobs, _, _ := e.st.ListJobs(context.Background(), store.JobFilter{})
@@ -199,7 +209,7 @@ func TestShutdownRequeuesForResume(t *testing.T) {
 		}
 	})
 	defer close(release)
-	e.q.Enqueue(context.Background(), "da", "/big.iso", "miss", false)
+	e.q.Enqueue(context.Background(), "da", "/big.iso", EnqueueOptions{Reason: "miss"})
 	waitStatus(t, e.st, "/big.iso", model.JobRunning)
 	time.Sleep(200 * time.Millisecond)
 	e.stop()

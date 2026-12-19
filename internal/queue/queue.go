@@ -1,5 +1,6 @@
-// Package queue turns nginx miss notifications into download jobs and runs
-// them with a bounded worker pool (global and per-mirror limits).
+// Package queue turns nginx notifications into download jobs and runs them
+// with a bounded worker pool (global and per-mirror limits). It also owns the
+// background maintenance: HIT accounting, revalidation and disk eviction.
 package queue
 
 import (
@@ -14,6 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/time/rate"
+
 	"livemirror/internal/fetcher"
 	"livemirror/internal/model"
 	"livemirror/internal/notify"
@@ -24,12 +27,31 @@ import (
 var (
 	ErrUnknownMirror  = errors.New("unknown mirror")
 	ErrMirrorDisabled = errors.New("mirror is disabled")
+
+	errCancelled  = errors.New("cancelled by admin")
+	errMirrorGone = errors.New("mirror removed or disabled")
+)
+
+const (
+	ReasonMiss    = "miss"
+	ReasonManual  = "manual"
+	ReasonRefresh = "refresh" // origin changed: replace the stored copy
 )
 
 type Config struct {
-	Workers     int
-	MaxAttempts int
-	NegativeTTL time.Duration
+	Workers           int
+	MaxAttempts       int
+	NegativeTTL       time.Duration
+	RevalidateWorkers int
+	MaxBandwidth      int64 // all background downloads together, bytes/s
+	Disk              DiskConfig
+}
+
+type DiskConfig struct {
+	MinFree        int64
+	MinFreePercent float64
+	CheckInterval  time.Duration
+	EvictMinAge    time.Duration
 }
 
 // retryDelays is the backoff after attempt N (1-based); the last value repeats.
@@ -44,7 +66,9 @@ type Manager struct {
 	f   *fetcher.Fetcher
 	log *slog.Logger
 
-	wake chan struct{}
+	wake      chan struct{}
+	revalWake chan struct{}
+	diskWake  chan struct{}
 
 	mu        sync.Mutex
 	active    map[int64]*active
@@ -53,27 +77,63 @@ type Manager struct {
 	mirrorsMu sync.RWMutex
 	mirrors   map[string]model.Mirror
 	byDomain  map[string]string
+	limiters  map[string]*mirrorLimiter
+	global    *rate.Limiter
 
 	recentMu sync.Mutex
 	recent   map[string]time.Time
 	pending  map[missKey]int // misses absorbed by the burst filter, flushed to the DB
 
-	wg sync.WaitGroup
+	accessMu sync.Mutex
+	touches  map[missKey]*store.FileTouch
+	traffic  map[trafficKey]*store.TrafficDelta
 
+	evictMu sync.Mutex
+
+	wg       sync.WaitGroup // downloads
+	loops    sync.WaitGroup // maintenance goroutines
 	counters Counters
 }
 
 type Counters struct {
 	Notifications atomic.Int64
 	Ignored       atomic.Int64
+	Hits          atomic.Int64
+	HitBytes      atomic.Int64
+	Misses        atomic.Int64
+	MissBytes     atomic.Int64
 	Enqueued      atomic.Int64
 	Completed     atomic.Int64
 	Failed        atomic.Int64
 	Retried       atomic.Int64
+	Cancelled     atomic.Int64
 	BytesFetched  atomic.Int64
+	Checks        atomic.Int64
+	CheckChanged  atomic.Int64
+	CheckErrors   atomic.Int64
+	Evicted       atomic.Int64
+	EvictedBytes  atomic.Int64
+}
+
+// Snapshot returns the counters since the daemon started.
+func (c *Counters) Snapshot() map[string]int64 {
+	return map[string]int64{
+		"notifications": c.Notifications.Load(), "ignored": c.Ignored.Load(),
+		"hits": c.Hits.Load(), "hit_bytes": c.HitBytes.Load(),
+		"misses": c.Misses.Load(), "miss_bytes": c.MissBytes.Load(),
+		"enqueued": c.Enqueued.Load(), "completed": c.Completed.Load(), "failed": c.Failed.Load(),
+		"retried": c.Retried.Load(), "cancelled": c.Cancelled.Load(), "bytes_fetched": c.BytesFetched.Load(),
+		"checks": c.Checks.Load(), "check_changed": c.CheckChanged.Load(), "check_errors": c.CheckErrors.Load(),
+		"evicted": c.Evicted.Load(), "evicted_bytes": c.EvictedBytes.Load(),
+	}
 }
 
 type missKey struct{ mirror, path string }
+
+type mirrorLimiter struct {
+	rate int64
+	l    *rate.Limiter
+}
 
 type active struct {
 	job     model.Job
@@ -82,7 +142,7 @@ type active struct {
 	baseSet atomic.Bool
 	done    atomic.Int64
 	total   atomic.Int64
-	cancel  context.CancelFunc
+	cancel  context.CancelCauseFunc
 }
 
 // ActiveJob is a live view of a running download.
@@ -90,6 +150,7 @@ type ActiveJob struct {
 	JobID      int64     `json:"job_id"`
 	MirrorID   string    `json:"mirror_id"`
 	Path       string    `json:"path"`
+	Reason     string    `json:"reason"`
 	Attempt    int       `json:"attempt"`
 	StartedAt  time.Time `json:"started_at"`
 	BytesDone  int64     `json:"bytes_done"`
@@ -98,24 +159,37 @@ type ActiveJob struct {
 }
 
 func New(cfg Config, st *store.Store, f *fetcher.Fetcher, log *slog.Logger) *Manager {
+	if cfg.RevalidateWorkers <= 0 {
+		cfg.RevalidateWorkers = 2
+	}
+	if cfg.Disk.CheckInterval <= 0 {
+		cfg.Disk.CheckInterval = time.Minute
+	}
 	return &Manager{
 		cfg:       cfg,
 		st:        st,
 		f:         f,
 		log:       log,
 		wake:      make(chan struct{}, 1),
+		revalWake: make(chan struct{}, 1),
+		diskWake:  make(chan struct{}, 1),
 		active:    map[int64]*active{},
 		perMirror: map[string]int{},
 		mirrors:   map[string]model.Mirror{},
 		byDomain:  map[string]string{},
+		limiters:  map[string]*mirrorLimiter{},
+		global:    fetcher.NewLimiter(cfg.MaxBandwidth),
 		recent:    map[string]time.Time{},
 		pending:   map[missKey]int{},
+		touches:   map[missKey]*store.FileTouch{},
+		traffic:   map[trafficKey]*store.TrafficDelta{},
 	}
 }
 
 func (m *Manager) Counters() *Counters { return &m.counters }
 
-// ReloadMirrors refreshes the in-memory mirror cache from the database.
+// ReloadMirrors refreshes the in-memory mirror cache from the database and
+// stops downloads of mirrors that were removed or disabled.
 func (m *Manager) ReloadMirrors(ctx context.Context) error {
 	list, err := m.st.ListMirrors(ctx)
 	if err != nil {
@@ -130,8 +204,27 @@ func (m *Manager) ReloadMirrors(ctx context.Context) error {
 		}
 	}
 	m.mirrorsMu.Lock()
-	m.mirrors, m.byDomain = mirrors, byDomain
+	limiters := map[string]*mirrorLimiter{}
+	for id, mir := range mirrors {
+		if mir.MaxBandwidth <= 0 {
+			continue
+		}
+		if old, ok := m.limiters[id]; ok && old.rate == mir.MaxBandwidth {
+			limiters[id] = old // keep its token state
+		} else {
+			limiters[id] = &mirrorLimiter{rate: mir.MaxBandwidth, l: fetcher.NewLimiter(mir.MaxBandwidth)}
+		}
+	}
+	m.mirrors, m.byDomain, m.limiters = mirrors, byDomain, limiters
 	m.mirrorsMu.Unlock()
+
+	m.mu.Lock()
+	for _, a := range m.active {
+		if mir, ok := mirrors[a.job.MirrorID]; !ok || !mir.Enabled {
+			a.cancel(errMirrorGone)
+		}
+	}
+	m.mu.Unlock()
 	m.kick()
 	return nil
 }
@@ -141,6 +234,17 @@ func (m *Manager) mirror(id string) (model.Mirror, bool) {
 	defer m.mirrorsMu.RUnlock()
 	mir, ok := m.mirrors[id]
 	return mir, ok
+}
+
+func (m *Manager) mirrorList() []model.Mirror {
+	m.mirrorsMu.RLock()
+	defer m.mirrorsMu.RUnlock()
+	out := make([]model.Mirror, 0, len(m.mirrors))
+	for _, mir := range m.mirrors {
+		out = append(out, mir)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 func (m *Manager) mirrorByDomain(host string) (model.Mirror, bool) {
@@ -155,14 +259,29 @@ func (m *Manager) mirrorByDomain(host string) (model.Mirror, bool) {
 	return mir, ok
 }
 
-func (m *Manager) kick() {
+func (m *Manager) limitersFor(id string) []*rate.Limiter {
+	m.mirrorsMu.RLock()
+	defer m.mirrorsMu.RUnlock()
+	var out []*rate.Limiter
+	if m.global != nil {
+		out = append(out, m.global)
+	}
+	if l := m.limiters[id]; l != nil {
+		out = append(out, l.l)
+	}
+	return out
+}
+
+func signal(ch chan struct{}) {
 	select {
-	case m.wake <- struct{}{}:
+	case ch <- struct{}{}:
 	default:
 	}
 }
 
-// HandleNotify processes one miss reported by nginx.
+func (m *Manager) kick() { signal(m.wake) }
+
+// HandleNotify processes one request reported by nginx (HIT or MISS).
 func (m *Manager) HandleNotify(ctx context.Context, ev notify.Event) {
 	m.counters.Notifications.Add(1)
 	mir, ok := m.mirrorByDomain(ev.Server)
@@ -174,11 +293,16 @@ func (m *Manager) HandleNotify(ctx context.Context, ev notify.Event) {
 		m.log.Warn("notification for unknown server", "server", ev.Server, "host", ev.Host)
 		return
 	}
+	if ev.IsHit() {
+		m.recordHit(mir.ID, ev.URI, ev.BytesSent())
+		return
+	}
+	m.recordMiss(mir.ID, ev.BytesSent())
 	if strings.HasSuffix(ev.URI, "/") {
 		m.counters.Ignored.Add(1) // directory listing: proxied only, never stored
 		return
 	}
-	out, err := m.Enqueue(ctx, mir.ID, ev.URI, "miss", false)
+	out, err := m.Enqueue(ctx, mir.ID, ev.URI, EnqueueOptions{Reason: ReasonMiss})
 	if err != nil {
 		m.counters.Ignored.Add(1)
 		m.log.Warn("miss not queued", "mirror", mir.ID, "uri", ev.URI, "err", err)
@@ -187,9 +311,16 @@ func (m *Manager) HandleNotify(ctx context.Context, ev notify.Event) {
 	m.log.Debug("miss", "mirror", mir.ID, "uri", ev.URI, "outcome", out)
 }
 
-// Enqueue queues a file of a mirror for download. force bypasses the
-// negative cache and the burst filter (used for manual prefetch).
-func (m *Manager) Enqueue(ctx context.Context, mirrorID, rawPath, reason string, force bool) (store.EnqueueOutcome, error) {
+type EnqueueOptions struct {
+	Reason string
+	// Force bypasses the negative cache and the burst filter (manual prefetch).
+	Force bool
+	// Refresh downloads the file again even though it is on disk.
+	Refresh bool
+}
+
+// Enqueue queues a file of a mirror for download.
+func (m *Manager) Enqueue(ctx context.Context, mirrorID, rawPath string, o EnqueueOptions) (store.EnqueueOutcome, error) {
 	mir, ok := m.mirror(mirrorID)
 	if !ok {
 		return "", ErrUnknownMirror
@@ -205,19 +336,27 @@ func (m *Manager) Enqueue(ctx context.Context, mirrorID, rawPath, reason string,
 	if err != nil {
 		return "", err
 	}
-	if st, err := os.Stat(dest); err == nil && st.Mode().IsRegular() {
-		return store.OutcomeExists, nil
+	if mir.Policy(p).NoStore {
+		return store.OutcomeExcluded, nil
 	}
-	if !force && m.seenRecently(missKey{mirrorID, p}) {
+	if !o.Refresh {
+		if st, err := os.Stat(dest); err == nil && st.Mode().IsRegular() {
+			return store.OutcomeExists, nil
+		}
+	}
+	if !o.Force && !o.Refresh && m.seenRecently(missKey{mirrorID, p}) {
 		return store.OutcomeAlreadyQueued, nil
 	}
-	out, _, err := m.st.Enqueue(ctx, mirrorID, p, reason, time.Now(), m.cfg.NegativeTTL, force)
+	if o.Reason == "" {
+		o.Reason = ReasonManual
+	}
+	out, _, err := m.st.Enqueue(ctx, mirrorID, p, o.Reason, time.Now(), m.cfg.NegativeTTL, o.Force || o.Refresh)
 	if err != nil {
 		return "", err
 	}
 	if out == store.OutcomeCreated || out == store.OutcomeRequeued {
 		m.counters.Enqueued.Add(1)
-		m.log.Info("queued", "mirror", mirrorID, "path", p, "reason", reason, "outcome", out)
+		m.log.Info("queued", "mirror", mirrorID, "path", p, "reason", o.Reason, "outcome", out)
 		m.kick()
 	}
 	return out, nil
@@ -255,27 +394,76 @@ func (m *Manager) pruneRecent(ctx context.Context) {
 	}
 }
 
-// Run dispatches jobs until ctx is cancelled, then waits for running
-// downloads to stop (they are re-queued and resume on the next start).
+// Cancel stops a running download or drops a queued job.
+func (m *Manager) Cancel(ctx context.Context, id int64) error {
+	if m.cancelActive(id) {
+		return nil
+	}
+	err := m.st.CancelQueued(ctx, id)
+	if errors.Is(err, store.ErrConflict) && m.cancelActive(id) { // claimed meanwhile
+		return nil
+	}
+	if err == nil {
+		m.counters.Cancelled.Add(1)
+		m.log.Info("queued job cancelled", "job", id)
+	}
+	return err
+}
+
+func (m *Manager) cancelActive(id int64) bool {
+	m.mu.Lock()
+	a := m.active[id]
+	m.mu.Unlock()
+	if a != nil {
+		a.cancel(errCancelled)
+	}
+	return a != nil
+}
+
+func (m *Manager) isActive(mirrorID, path string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, a := range m.active {
+		if a.job.MirrorID == mirrorID && a.job.Path == path {
+			return true
+		}
+	}
+	return false
+}
+
+// Run dispatches jobs and runs the maintenance loops until ctx is
+// cancelled, then waits for running downloads to stop (they are re-queued
+// and resume on the next start).
 func (m *Manager) Run(ctx context.Context) {
 	if n, err := m.st.ResetRunning(ctx); err != nil {
 		m.log.Error("reset running jobs", "err", err)
 	} else if n > 0 {
 		m.log.Info("re-queued jobs interrupted by the last shutdown", "count", n)
 	}
+	m.loops.Add(2)
+	go func() { defer m.loops.Done(); m.revalidateLoop(ctx) }()
+	go func() { defer m.loops.Done(); m.diskLoop(ctx) }()
+
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
+	ticks := 0
 	for {
 		m.dispatch(ctx)
 		select {
 		case <-ctx.Done():
 			m.log.Info("queue stopping, waiting for running downloads")
 			m.wg.Wait()
+			m.loops.Wait()
+			m.flushAccess(context.WithoutCancel(ctx))
 			return
 		case <-m.wake:
 		case <-tick.C:
+			ticks++
 			m.flushProgress(ctx)
 			m.pruneRecent(ctx)
+			if ticks%5 == 0 {
+				m.flushAccess(ctx)
+			}
 		}
 	}
 }
@@ -311,7 +499,7 @@ func (m *Manager) dispatch(ctx context.Context) {
 }
 
 func (m *Manager) start(parent context.Context, job model.Job) {
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancelCause(parent)
 	a := &active{job: job, started: time.Now(), cancel: cancel}
 	a.done.Store(job.BytesDone)
 	a.total.Store(-1)
@@ -323,7 +511,7 @@ func (m *Manager) start(parent context.Context, job model.Job) {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		defer cancel()
+		defer cancel(nil)
 		m.process(ctx, a)
 		m.mu.Lock()
 		delete(m.active, job.ID)
@@ -333,6 +521,13 @@ func (m *Manager) start(parent context.Context, job model.Job) {
 		m.mu.Unlock()
 		m.kick()
 	}()
+}
+
+func nextCheck(pol model.Policy, from time.Time) time.Time {
+	if pol.Revalidate <= 0 {
+		return time.Time{}
+	}
+	return from.Add(pol.Revalidate)
 }
 
 func (m *Manager) process(ctx context.Context, a *active) {
@@ -350,19 +545,33 @@ func (m *Manager) process(ctx context.Context, a *active) {
 		_ = m.st.MarkFailed(db, job.ID, err.Error(), 0)
 		return
 	}
-	if st, err := os.Stat(dest); err == nil && st.Mode().IsRegular() {
-		_ = m.st.MarkDone(db, job, store.FileMeta{Size: st.Size(), LastModified: st.ModTime()})
-		log.Info("already on disk, nothing to download")
+	pol := mir.Policy(job.Path)
+	if pol.NoStore {
+		_ = m.st.MarkFailed(db, job.ID, "path is excluded by a no_store rule", 0)
 		return
 	}
+	refresh := job.Reason == ReasonRefresh
+	var existing int64
+	if st, err := os.Stat(dest); err == nil && st.Mode().IsRegular() {
+		if !refresh {
+			_ = m.st.MarkDone(db, job, store.FileMeta{Size: st.Size(), LastModified: st.ModTime(),
+				NextCheck: nextCheck(pol, time.Now())})
+			log.Info("already on disk, nothing to download")
+			return
+		}
+		existing = st.Size()
+	}
 
+	tmpDir := filepath.Join(mir.Root, pathutil.TmpDirName)
 	url := mir.FetchURL(job.Path)
-	log.Info("download started", "url", url)
+	log.Info("download started", "url", url, "reason", job.Reason)
 	res, err := m.f.Fetch(ctx, fetcher.Request{
-		URL:     url,
-		Dest:    dest,
-		TmpDir:  filepath.Join(mir.Root, pathutil.TmpDirName),
-		MaxSize: mir.MaxFileSize,
+		URL:      url,
+		Dest:     dest,
+		TmpDir:   tmpDir,
+		MaxSize:  mir.MaxFileSize,
+		Limiters: m.limitersFor(mir.ID),
+		Reserve:  func(need int64) error { return m.reserve(ctx, mir, need-existing) },
 		Progress: func(done, total int64) {
 			if a.baseSet.CompareAndSwap(false, true) {
 				a.base.Store(done)
@@ -373,8 +582,17 @@ func (m *Manager) process(ctx context.Context, a *active) {
 	})
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+			if errors.Is(context.Cause(ctx), errCancelled) {
+				part, meta := fetcher.PartPaths(tmpDir, dest)
+				os.Remove(part)
+				os.Remove(meta)
+				_ = m.st.MarkFailed(db, job.ID, errCancelled.Error(), 0)
+				m.counters.Cancelled.Add(1)
+				log.Info("download cancelled by admin")
+				return
+			}
 			_ = m.st.RequeueInterrupted(db, job.ID, a.done.Load(), a.total.Load())
-			log.Info("download interrupted, partial data kept for resume")
+			log.Info("download interrupted, partial data kept for resume", "cause", context.Cause(ctx))
 			return
 		}
 		var fe *fetcher.Error
@@ -395,13 +613,14 @@ func (m *Manager) process(ctx context.Context, a *active) {
 		return
 	}
 	if err := m.st.MarkDone(db, job, store.FileMeta{Size: res.Size, ETag: res.ETag,
-		LastModified: res.LastModified, ContentType: res.ContentType, SHA256: res.SHA256}); err != nil {
+		LastModified: res.LastModified, ContentType: res.ContentType, SHA256: res.SHA256,
+		NextCheck: nextCheck(pol, time.Now())}); err != nil {
 		log.Error("record completed download", "err", err)
 	}
 	m.counters.Completed.Add(1)
 	m.counters.BytesFetched.Add(res.Size)
 	log.Info("download completed", "bytes", res.Size, "sha256", res.SHA256, "resumed", res.Resumed,
-		"seconds", time.Since(a.started).Round(time.Millisecond).Seconds())
+		"replaced", refresh && existing > 0, "seconds", time.Since(a.started).Round(time.Millisecond).Seconds())
 }
 
 func (m *Manager) flushProgress(ctx context.Context) {
@@ -422,8 +641,8 @@ func (m *Manager) Active() []ActiveJob {
 			speed = int64(float64(done-a.base.Load()) / elapsed)
 		}
 		out = append(out, ActiveJob{JobID: a.job.ID, MirrorID: a.job.MirrorID, Path: a.job.Path,
-			Attempt: a.job.Attempts, StartedAt: a.started, BytesDone: done, BytesTotal: a.total.Load(),
-			SpeedBps: max(speed, 0)})
+			Reason: a.job.Reason, Attempt: a.job.Attempts, StartedAt: a.started, BytesDone: done,
+			BytesTotal: a.total.Load(), SpeedBps: max(speed, 0)})
 	}
 	m.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.Before(out[j].StartedAt) })

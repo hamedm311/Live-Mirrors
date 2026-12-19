@@ -94,6 +94,29 @@ var migrations = [][]string{
 			PRIMARY KEY (mirror_id, path)
 		)`,
 	},
+	{ // 2: revalidation, LRU/quota, bandwidth, rules, traffic statistics
+		`ALTER TABLE mirrors ADD COLUMN revalidate_after INTEGER NOT NULL DEFAULT 86400`,
+		`ALTER TABLE mirrors ADD COLUMN max_disk_bytes INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE mirrors ADD COLUMN max_bandwidth INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE mirrors ADD COLUMN rules TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE files ADD COLUMN last_access_at INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE files ADD COLUMN hits INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE files ADD COLUMN checked_at INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE files ADD COLUMN next_check_at INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE files ADD COLUMN check_error TEXT NOT NULL DEFAULT ''`,
+		`UPDATE files SET next_check_at = fetched_at + 86400, last_access_at = fetched_at`,
+		`CREATE INDEX files_next_check ON files (next_check_at) WHERE next_check_at > 0`,
+		`CREATE INDEX files_lru ON files (mirror_id, MAX(last_access_at, fetched_at))`,
+		`CREATE TABLE traffic_daily (
+			mirror_id  TEXT NOT NULL REFERENCES mirrors(id) ON DELETE CASCADE,
+			day        TEXT NOT NULL,
+			hits       INTEGER NOT NULL DEFAULT 0,
+			misses     INTEGER NOT NULL DEFAULT 0,
+			hit_bytes  INTEGER NOT NULL DEFAULT 0,
+			miss_bytes INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (mirror_id, day)
+		)`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -152,22 +175,27 @@ func ptrUnix(v int64) *time.Time {
 
 // ---------------------------------------------------------------- mirrors
 
-const mirrorCols = `id, domains, origin, root, enabled, max_concurrency, max_file_size, tls_cert, tls_key, created_at, updated_at`
+const mirrorCols = `id, domains, origin, root, enabled, max_concurrency, max_file_size, tls_cert, tls_key,
+	created_at, updated_at, revalidate_after, max_disk_bytes, max_bandwidth, rules`
 
 type scanner interface{ Scan(...any) error }
 
 func scanMirror(sc scanner) (model.Mirror, error) {
 	var m model.Mirror
-	var domains string
-	var created, updated int64
+	var domains, rules string
+	var created, updated, revalidate int64
 	err := sc.Scan(&m.ID, &domains, &m.Origin, &m.Root, &m.Enabled, &m.MaxConcurrency, &m.MaxFileSize,
-		&m.TLSCert, &m.TLSKey, &created, &updated)
+		&m.TLSCert, &m.TLSKey, &created, &updated, &revalidate, &m.MaxDiskBytes, &m.MaxBandwidth, &rules)
 	if err != nil {
 		return m, err
 	}
 	if err := json.Unmarshal([]byte(domains), &m.Domains); err != nil {
 		return m, fmt.Errorf("mirror %s: bad domains column: %w", m.ID, err)
 	}
+	if err := json.Unmarshal([]byte(rules), &m.Rules); err != nil {
+		return m, fmt.Errorf("mirror %s: bad rules column: %w", m.ID, err)
+	}
+	m.RevalidateAfter = model.Duration(time.Duration(revalidate) * time.Second)
 	m.CreatedAt, m.UpdatedAt = fromUnix(created), fromUnix(updated)
 	return m, nil
 }
@@ -201,9 +229,11 @@ func (s *Store) CreateMirror(ctx context.Context, m *model.Mirror) error {
 	now := time.Now().UTC().Truncate(time.Second)
 	m.CreatedAt, m.UpdatedAt = now, now
 	domains, _ := json.Marshal(m.Domains)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO mirrors (`+mirrorCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+	rules, _ := json.Marshal(m.Rules)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO mirrors (`+mirrorCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.ID, string(domains), m.Origin, m.Root, m.Enabled, m.MaxConcurrency, m.MaxFileSize,
-		m.TLSCert, m.TLSKey, now.Unix(), now.Unix())
+		m.TLSCert, m.TLSKey, now.Unix(), now.Unix(), int64(m.RevalidateAfter.D()/time.Second),
+		m.MaxDiskBytes, m.MaxBandwidth, string(rules))
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
 		return ErrConflict
 	}
@@ -213,10 +243,13 @@ func (s *Store) CreateMirror(ctx context.Context, m *model.Mirror) error {
 func (s *Store) UpdateMirror(ctx context.Context, m *model.Mirror) error {
 	m.UpdatedAt = time.Now().UTC().Truncate(time.Second)
 	domains, _ := json.Marshal(m.Domains)
+	rules, _ := json.Marshal(m.Rules)
 	res, err := s.db.ExecContext(ctx, `UPDATE mirrors SET domains=?, origin=?, root=?, enabled=?,
-		max_concurrency=?, max_file_size=?, tls_cert=?, tls_key=?, updated_at=? WHERE id=?`,
+		max_concurrency=?, max_file_size=?, tls_cert=?, tls_key=?, updated_at=?, revalidate_after=?,
+		max_disk_bytes=?, max_bandwidth=?, rules=? WHERE id=?`,
 		string(domains), m.Origin, m.Root, m.Enabled, m.MaxConcurrency, m.MaxFileSize,
-		m.TLSCert, m.TLSKey, m.UpdatedAt.Unix(), m.ID)
+		m.TLSCert, m.TLSKey, m.UpdatedAt.Unix(), int64(m.RevalidateAfter.D()/time.Second),
+		m.MaxDiskBytes, m.MaxBandwidth, string(rules), m.ID)
 	if err != nil {
 		return err
 	}
@@ -263,6 +296,7 @@ const (
 	OutcomeAlreadyQueued EnqueueOutcome = "already_queued"
 	OutcomeSuppressed    EnqueueOutcome = "suppressed" // failed recently (negative cache)
 	OutcomeExists        EnqueueOutcome = "exists"     // file already on disk
+	OutcomeExcluded      EnqueueOutcome = "excluded"   // a no_store rule matches
 )
 
 // Enqueue records a request for (mirror, path). There is at most one job row
@@ -282,11 +316,16 @@ func (s *Store) Enqueue(ctx context.Context, mirrorID, path, reason string, now 
 		mirrorID, path).Scan(&id, &status, &finished)
 	ts := now.Unix()
 	var outcome EnqueueOutcome
+	misses := 0 // miss_count only counts real misses, not manual/refresh requests
+	if reason == "miss" {
+		misses = 1
+	}
 
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		res, err := tx.ExecContext(ctx, `INSERT INTO jobs (mirror_id, path, status, reason, next_attempt_at,
-			created_at, updated_at) VALUES (?,?,?,?,?,?,?)`, mirrorID, path, model.JobQueued, reason, ts, ts, ts)
+			miss_count, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)`,
+			mirrorID, path, model.JobQueued, reason, ts, misses, ts, ts)
 		if err != nil {
 			return "", 0, err
 		}
@@ -310,11 +349,11 @@ func (s *Store) Enqueue(ctx context.Context, mirrorID, path, reason string, now 
 		}
 		if requeue {
 			_, err = tx.ExecContext(ctx, `UPDATE jobs SET status=?, reason=?, attempts=0, next_attempt_at=?,
-				last_error='', http_status=0, bytes_total=-1, bytes_done=0, miss_count=miss_count+1,
-				started_at=0, finished_at=0, updated_at=? WHERE id=?`, model.JobQueued, reason, ts, ts, id)
+				last_error='', http_status=0, bytes_total=-1, bytes_done=0, miss_count=miss_count+?,
+				started_at=0, finished_at=0, updated_at=? WHERE id=?`, model.JobQueued, reason, ts, misses, ts, id)
 			outcome = OutcomeRequeued
 		} else {
-			_, err = tx.ExecContext(ctx, `UPDATE jobs SET miss_count=miss_count+1, updated_at=? WHERE id=?`, ts, id)
+			_, err = tx.ExecContext(ctx, `UPDATE jobs SET miss_count=miss_count+?, updated_at=? WHERE id=?`, misses, ts, id)
 		}
 		if err != nil {
 			return "", 0, err
@@ -393,6 +432,7 @@ type FileMeta struct {
 	LastModified time.Time
 	ContentType  string
 	SHA256       string
+	NextCheck    time.Time // zero = never revalidate
 }
 
 func (s *Store) MarkDone(ctx context.Context, job model.Job, meta FileMeta) error {
@@ -408,12 +448,14 @@ func (s *Store) MarkDone(ctx context.Context, job model.Job, meta FileMeta) erro
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO files (mirror_id, path, size, etag, last_modified,
-		content_type, sha256, fetched_at) VALUES (?,?,?,?,?,?,?,?)
+		content_type, sha256, fetched_at, last_access_at, checked_at, next_check_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT (mirror_id, path) DO UPDATE SET size=excluded.size, etag=excluded.etag,
 		last_modified=excluded.last_modified, content_type=excluded.content_type,
-		sha256=excluded.sha256, fetched_at=excluded.fetched_at`,
+		sha256=excluded.sha256, fetched_at=excluded.fetched_at, checked_at=excluded.checked_at,
+		next_check_at=excluded.next_check_at, check_error=''`,
 		job.MirrorID, job.Path, meta.Size, meta.ETag, unix(meta.LastModified), meta.ContentType,
-		meta.SHA256, now); err != nil {
+		meta.SHA256, now, now, now, unix(meta.NextCheck)); err != nil {
 		return err
 	}
 	return tx.Commit()

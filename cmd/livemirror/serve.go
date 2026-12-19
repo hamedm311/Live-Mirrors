@@ -62,9 +62,17 @@ func cmdServe(g globals, args []string) error {
 		StallTimeout:   cfg.Download.StallTimeout.Duration,
 	})
 	q := queue.New(queue.Config{
-		Workers:     cfg.Queue.Workers,
-		MaxAttempts: cfg.Queue.MaxAttempts,
-		NegativeTTL: cfg.Queue.NegativeTTL.Duration,
+		Workers:           cfg.Queue.Workers,
+		MaxAttempts:       cfg.Queue.MaxAttempts,
+		NegativeTTL:       cfg.Queue.NegativeTTL.Duration,
+		RevalidateWorkers: cfg.Queue.RevalidateWorkers,
+		MaxBandwidth:      int64(cfg.Download.MaxBandwidth),
+		Disk: queue.DiskConfig{
+			MinFree:        int64(cfg.Disk.MinFree),
+			MinFreePercent: cfg.Disk.MinFreePercent,
+			CheckInterval:  cfg.Disk.CheckInterval.Duration,
+			EvictMinAge:    cfg.Disk.EvictMinAge.Duration,
+		},
 	}, st, f, log)
 	if err := q.ReloadMirrors(ctx); err != nil {
 		return err

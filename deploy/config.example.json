@@ -8,13 +8,21 @@
   "queue": {
     "workers": 4,
     "max_attempts": 6,
-    "negative_ttl": "10m"
+    "negative_ttl": "10m",
+    "revalidate_workers": 4
   },
   "download": {
     "user_agent": "LiveMirror/1.0",
     "connect_timeout": "15s",
     "header_timeout": "60s",
-    "stall_timeout": "90s"
+    "stall_timeout": "90s",
+    "max_bandwidth": "0"
+  },
+  "disk": {
+    "min_free": "2G",
+    "min_free_percent": 5,
+    "check_interval": "1m",
+    "evict_min_age": "10m"
   },
   "nginx": {
     "sites_dir": "/etc/nginx/livemirror/sites",

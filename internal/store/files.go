@@ -1,0 +1,423 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+
+	"livemirror/internal/model"
+)
+
+// FileRecord is a stored file of a mirror.
+type FileRecord struct {
+	MirrorID     string     `json:"mirror_id"`
+	Path         string     `json:"path"`
+	Size         int64      `json:"size"`
+	ETag         string     `json:"etag,omitempty"`
+	LastModified *time.Time `json:"last_modified,omitempty"`
+	ContentType  string     `json:"content_type,omitempty"`
+	SHA256       string     `json:"sha256,omitempty"`
+	FetchedAt    time.Time  `json:"fetched_at"`
+	LastAccessAt *time.Time `json:"last_access_at,omitempty"`
+	Hits         int64      `json:"hits"`
+	CheckedAt    *time.Time `json:"checked_at,omitempty"`
+	NextCheckAt  *time.Time `json:"next_check_at,omitempty"`
+	CheckError   string     `json:"check_error,omitempty"`
+}
+
+const fileCols = `mirror_id, path, size, etag, last_modified, content_type, sha256, fetched_at,
+	last_access_at, hits, checked_at, next_check_at, check_error`
+
+// lruExpr must match the files_lru index expression.
+const lruExpr = `MAX(last_access_at, fetched_at)`
+
+func scanFile(sc scanner) (FileRecord, error) {
+	var f FileRecord
+	var lm, fetched, access, checked, next int64
+	err := sc.Scan(&f.MirrorID, &f.Path, &f.Size, &f.ETag, &lm, &f.ContentType, &f.SHA256, &fetched,
+		&access, &f.Hits, &checked, &next, &f.CheckError)
+	f.LastModified, f.FetchedAt, f.LastAccessAt = ptrUnix(lm), fromUnix(fetched), ptrUnix(access)
+	f.CheckedAt, f.NextCheckAt = ptrUnix(checked), ptrUnix(next)
+	return f, err
+}
+
+func (s *Store) GetFile(ctx context.Context, mirrorID, path string) (FileRecord, error) {
+	f, err := scanFile(s.db.QueryRowContext(ctx, `SELECT `+fileCols+` FROM files WHERE mirror_id=? AND path=?`, mirrorID, path))
+	if errors.Is(err, sql.ErrNoRows) {
+		return f, ErrNotFound
+	}
+	return f, err
+}
+
+type FileFilter struct {
+	MirrorID string
+	Search   string
+	// Sort: recent (default), lru, size, hits, check, path
+	Sort   string
+	Limit  int
+	Offset int
+}
+
+func (s *Store) ListFiles(ctx context.Context, f FileFilter) ([]FileRecord, int, error) {
+	var where []string
+	var args []any
+	if f.MirrorID != "" {
+		where = append(where, "mirror_id = ?")
+		args = append(args, f.MirrorID)
+	}
+	if f.Search != "" {
+		where = append(where, "instr(path, ?) > 0")
+		args = append(args, f.Search)
+	}
+	cond := ""
+	if len(where) > 0 {
+		cond = " WHERE " + strings.Join(where, " AND ")
+	}
+	order := map[string]string{
+		"":       "fetched_at DESC",
+		"recent": "fetched_at DESC",
+		"lru":    lruExpr + " ASC",
+		"size":   "size DESC",
+		"hits":   "hits DESC",
+		"check":  "CASE WHEN next_check_at = 0 THEN 1 ELSE 0 END, next_check_at ASC",
+		"path":   "path ASC",
+	}[f.Sort]
+	if order == "" {
+		order = "fetched_at DESC"
+	}
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM files`+cond, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if f.Limit <= 0 || f.Limit > 1000 {
+		f.Limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+fileCols+` FROM files`+cond+` ORDER BY `+order+
+		`, path LIMIT ? OFFSET ?`, append(args, f.Limit, max(f.Offset, 0))...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []FileRecord{}
+	for rows.Next() {
+		r, err := scanFile(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, r)
+	}
+	return out, total, rows.Err()
+}
+
+func (s *Store) DeleteFileRecord(ctx context.Context, mirrorID, path string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM files WHERE mirror_id=? AND path=?`, mirrorID, path)
+	return err
+}
+
+// MirrorUsage returns the stored bytes of one mirror.
+func (s *Store) MirrorUsage(ctx context.Context, mirrorID string) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(size), 0) FROM files WHERE mirror_id=?`, mirrorID).Scan(&n)
+	return n, err
+}
+
+// EvictionCandidates returns least recently used files of the given mirrors
+// that were fetched before olderThan.
+func (s *Store) EvictionCandidates(ctx context.Context, mirrorIDs []string, olderThan time.Time, limit int) ([]FileRecord, error) {
+	if len(mirrorIDs) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(mirrorIDs)+2)
+	for _, id := range mirrorIDs {
+		args = append(args, id)
+	}
+	args = append(args, olderThan.Unix(), limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+fileCols+` FROM files
+		WHERE mirror_id IN (?`+strings.Repeat(",?", len(mirrorIDs)-1)+`) AND fetched_at < ?
+		ORDER BY `+lruExpr+` ASC LIMIT ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FileRecord
+	for rows.Next() {
+		r, err := scanFile(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// DueChecks returns files of enabled mirrors whose revalidation is due.
+func (s *Store) DueChecks(ctx context.Context, now time.Time, limit int) ([]FileRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+prefixCols("f.", fileCols)+` FROM files f
+		JOIN mirrors m ON m.id = f.mirror_id
+		WHERE f.next_check_at > 0 AND f.next_check_at <= ? AND m.enabled = 1
+		ORDER BY f.next_check_at LIMIT ?`, now.Unix(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FileRecord
+	for rows.Next() {
+		r, err := scanFile(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func prefixCols(prefix, cols string) string {
+	parts := strings.Split(cols, ",")
+	for i, p := range parts {
+		parts[i] = prefix + strings.TrimSpace(p)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// RecordCheck stores the outcome of a revalidation.
+func (s *Store) RecordCheck(ctx context.Context, mirrorID, path string, checked, next time.Time, checkErr string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE files SET checked_at=?, next_check_at=?, check_error=?
+		WHERE mirror_id=? AND path=?`, unix(checked), unix(next), checkErr, mirrorID, path)
+	return err
+}
+
+// ScheduleCheck makes the given files due for revalidation now.
+func (s *Store) ScheduleCheck(ctx context.Context, mirrorID, path string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE files SET next_check_at=? WHERE mirror_id=? AND path=?`,
+		time.Now().Unix(), mirrorID, path)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RecomputeNextChecks re-derives next_check_at for every file of a mirror
+// (after its revalidation settings or rules changed).
+func (s *Store) RecomputeNextChecks(ctx context.Context, mirrorID string, ttl func(path string) time.Duration) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT path, fetched_at, checked_at FROM files WHERE mirror_id=?`, mirrorID)
+	if err != nil {
+		return 0, err
+	}
+	type upd struct {
+		path string
+		next int64
+	}
+	var updates []upd
+	for rows.Next() {
+		var p string
+		var fetched, checked int64
+		if err := rows.Scan(&p, &fetched, &checked); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		var next int64
+		if d := ttl(p); d > 0 {
+			next = max(fetched, checked) + int64(d/time.Second)
+		}
+		updates = append(updates, upd{p, next})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, `UPDATE files SET next_check_at=? WHERE mirror_id=? AND path=?`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+	for _, u := range updates {
+		if _, err := stmt.ExecContext(ctx, u.next, mirrorID, u.path); err != nil {
+			return 0, err
+		}
+	}
+	return len(updates), tx.Commit()
+}
+
+// FileTouch aggregates HITs of one file.
+type FileTouch struct {
+	MirrorID   string
+	Path       string
+	Hits       int64
+	LastAccess time.Time
+}
+
+// TrafficDelta aggregates one mirror's traffic for one day (YYYY-MM-DD).
+type TrafficDelta struct {
+	MirrorID  string `json:"mirror_id"`
+	Day       string `json:"day"`
+	Hits      int64  `json:"hits"`
+	Misses    int64  `json:"misses"`
+	HitBytes  int64  `json:"hit_bytes"`
+	MissBytes int64  `json:"miss_bytes"`
+}
+
+// ApplyAccess writes batched HIT counters and traffic in one transaction.
+func (s *Store) ApplyAccess(ctx context.Context, touches []FileTouch, traffic []TrafficDelta) error {
+	if len(touches) == 0 && len(traffic) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, t := range touches {
+		if _, err := tx.ExecContext(ctx, `UPDATE files SET hits=hits+?, last_access_at=MAX(last_access_at, ?)
+			WHERE mirror_id=? AND path=?`, t.Hits, t.LastAccess.Unix(), t.MirrorID, t.Path); err != nil {
+			return err
+		}
+	}
+	for _, d := range traffic {
+		// The mirror may have been deleted meanwhile: skip instead of failing the batch.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO traffic_daily (mirror_id, day, hits, misses, hit_bytes, miss_bytes)
+			SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM mirrors WHERE id = ?)
+			ON CONFLICT (mirror_id, day) DO UPDATE SET hits=hits+excluded.hits, misses=misses+excluded.misses,
+			hit_bytes=hit_bytes+excluded.hit_bytes, miss_bytes=miss_bytes+excluded.miss_bytes`,
+			d.MirrorID, d.Day, d.Hits, d.Misses, d.HitBytes, d.MissBytes, d.MirrorID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Traffic returns daily traffic since day (YYYY-MM-DD), newest first.
+func (s *Store) Traffic(ctx context.Context, mirrorID, since string) ([]TrafficDelta, error) {
+	q := `SELECT mirror_id, day, hits, misses, hit_bytes, miss_bytes FROM traffic_daily WHERE day >= ?`
+	args := []any{since}
+	if mirrorID != "" {
+		q += ` AND mirror_id = ?`
+		args = append(args, mirrorID)
+	}
+	rows, err := s.db.QueryContext(ctx, q+` ORDER BY day DESC, mirror_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []TrafficDelta{}
+	for rows.Next() {
+		var d TrafficDelta
+		if err := rows.Scan(&d.MirrorID, &d.Day, &d.Hits, &d.Misses, &d.HitBytes, &d.MissBytes); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// DiskFile is a file found on disk by a reconcile scan.
+type DiskFile struct {
+	Size    int64
+	ModTime time.Time
+}
+
+type ReconcileResult struct {
+	Scanned int   `json:"scanned"`
+	Added   int   `json:"added"`
+	Updated int   `json:"updated"`
+	Removed int   `json:"removed"`
+	Bytes   int64 `json:"bytes"`
+}
+
+// ReconcileFiles makes the files table of a mirror match what is on disk:
+// unknown files are added, changed sizes updated, vanished files removed.
+func (s *Store) ReconcileFiles(ctx context.Context, mirrorID string, disk map[string]DiskFile,
+	ttl func(path string) time.Duration) (ReconcileResult, error) {
+
+	res := ReconcileResult{Scanned: len(disk)}
+	known := map[string]int64{}
+	rows, err := s.db.QueryContext(ctx, `SELECT path, size FROM files WHERE mirror_id=?`, mirrorID)
+	if err != nil {
+		return res, err
+	}
+	for rows.Next() {
+		var p string
+		var size int64
+		if err := rows.Scan(&p, &size); err != nil {
+			rows.Close()
+			return res, err
+		}
+		known[p] = size
+	}
+	rows.Close()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return res, err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	for p, f := range disk {
+		res.Bytes += f.Size
+		size, ok := known[p]
+		switch {
+		case !ok:
+			var next int64
+			if d := ttl(p); d > 0 {
+				next = now + int64(d/time.Second)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO files (mirror_id, path, size, last_modified, fetched_at,
+				last_access_at, next_check_at) VALUES (?,?,?,?,?,?,?)`,
+				mirrorID, p, f.Size, f.ModTime.Unix(), now, now, next); err != nil {
+				return res, err
+			}
+			res.Added++
+		case size != f.Size:
+			if _, err := tx.ExecContext(ctx, `UPDATE files SET size=?, last_modified=?, etag='', sha256=''
+				WHERE mirror_id=? AND path=?`, f.Size, f.ModTime.Unix(), mirrorID, p); err != nil {
+				return res, err
+			}
+			res.Updated++
+		}
+	}
+	for p := range known {
+		if _, ok := disk[p]; !ok {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM files WHERE mirror_id=? AND path=?`, mirrorID, p); err != nil {
+				return res, err
+			}
+			res.Removed++
+		}
+	}
+	return res, tx.Commit()
+}
+
+// CancelQueued fails a queued job on admin request.
+func (s *Store) CancelQueued(ctx context.Context, id int64) error {
+	now := time.Now().Unix()
+	res, err := s.db.ExecContext(ctx, `UPDATE jobs SET status=?, last_error='cancelled by admin', finished_at=?,
+		updated_at=? WHERE id=? AND status=?`, model.JobFailed, now, now, id, model.JobQueued)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var exists int
+		if s.db.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE id=?`, id).Scan(&exists) != nil {
+			return ErrNotFound
+		}
+		return ErrConflict
+	}
+	return nil
+}
+
+// JobByID returns one job.
+func (s *Store) JobByID(ctx context.Context, id int64) (model.Job, error) {
+	j, err := scanJob(s.db.QueryRowContext(ctx, `SELECT `+jobCols+` FROM jobs WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return j, ErrNotFound
+	}
+	return j, err
+}

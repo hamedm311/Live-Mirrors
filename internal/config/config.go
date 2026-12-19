@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"livemirror/internal/units"
 )
 
 // DefaultPath is where the daemon and the CLI look for the config file.
@@ -32,6 +34,26 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// Size is a byte count that reads "500M"/"2G" or a plain number from JSON.
+type Size int64
+
+func (s Size) MarshalJSON() ([]byte, error) { return json.Marshal(units.FormatBytes(int64(s))) }
+
+func (s *Size) UnmarshalJSON(b []byte) error {
+	var n int64
+	if err := json.Unmarshal(b, &n); err == nil {
+		*s = Size(n)
+		return nil
+	}
+	var str string
+	if err := json.Unmarshal(b, &str); err != nil {
+		return fmt.Errorf("invalid size %s", b)
+	}
+	v, err := units.ParseSize(str)
+	*s = Size(v)
+	return err
+}
+
 type Config struct {
 	DBPath            string         `json:"db_path"`
 	NotifySocket      string         `json:"notify_socket"`
@@ -41,7 +63,18 @@ type Config struct {
 	LogLevel          string         `json:"log_level"`
 	Queue             QueueConfig    `json:"queue"`
 	Download          DownloadConfig `json:"download"`
+	Disk              DiskConfig     `json:"disk"`
 	Nginx             NginxConfig    `json:"nginx"`
+}
+
+type DiskConfig struct {
+	// Keep at least max(min_free, min_free_percent of the filesystem) free on
+	// every filesystem holding a mirror root; LRU files are evicted otherwise.
+	MinFree        Size     `json:"min_free"`
+	MinFreePercent float64  `json:"min_free_percent"`
+	CheckInterval  Duration `json:"check_interval"`
+	// Files fetched more recently than this are never evicted.
+	EvictMinAge Duration `json:"evict_min_age"`
 }
 
 type QueueConfig struct {
@@ -51,6 +84,8 @@ type QueueConfig struct {
 	MaxAttempts int `json:"max_attempts"`
 	// NegativeTTL: how long a failed path is not re-queued by new misses.
 	NegativeTTL Duration `json:"negative_ttl"`
+	// RevalidateWorkers is the number of concurrent origin checks.
+	RevalidateWorkers int `json:"revalidate_workers"`
 }
 
 type DownloadConfig struct {
@@ -59,6 +94,8 @@ type DownloadConfig struct {
 	HeaderTimeout  Duration `json:"header_timeout"`
 	// StallTimeout aborts a download that received no bytes for this long.
 	StallTimeout Duration `json:"stall_timeout"`
+	// MaxBandwidth caps all background downloads together (bytes/s, 0 = unlimited).
+	MaxBandwidth Size `json:"max_bandwidth"`
 }
 
 type NginxConfig struct {
@@ -85,9 +122,16 @@ func Default() Config {
 		AdminSocketGroup:  "livemirror",
 		LogLevel:          "info",
 		Queue: QueueConfig{
-			Workers:     4,
-			MaxAttempts: 6,
-			NegativeTTL: Duration{10 * time.Minute},
+			Workers:           4,
+			MaxAttempts:       6,
+			NegativeTTL:       Duration{10 * time.Minute},
+			RevalidateWorkers: 4,
+		},
+		Disk: DiskConfig{
+			MinFree:        2 << 30,
+			MinFreePercent: 5,
+			CheckInterval:  Duration{time.Minute},
+			EvictMinAge:    Duration{10 * time.Minute},
 		},
 		Download: DownloadConfig{
 			UserAgent:      "LiveMirror/1.0",
@@ -146,6 +190,18 @@ func (c Config) Validate() error {
 	}
 	if c.Queue.MaxAttempts < 1 {
 		errs = append(errs, errors.New("queue.max_attempts must be >= 1"))
+	}
+	if c.Queue.RevalidateWorkers < 1 || c.Queue.RevalidateWorkers > 64 {
+		errs = append(errs, errors.New("queue.revalidate_workers must be between 1 and 64"))
+	}
+	if c.Disk.MinFree < 0 || c.Disk.MinFreePercent < 0 || c.Disk.MinFreePercent > 90 {
+		errs = append(errs, errors.New("disk.min_free must be >= 0 and disk.min_free_percent between 0 and 90"))
+	}
+	if c.Disk.CheckInterval.Duration < 10*time.Second {
+		errs = append(errs, errors.New("disk.check_interval must be >= 10s"))
+	}
+	if c.Download.MaxBandwidth < 0 || (c.Download.MaxBandwidth > 0 && c.Download.MaxBandwidth < 16<<10) {
+		errs = append(errs, errors.New("download.max_bandwidth must be 0 or at least 16K"))
 	}
 	if c.Download.StallTimeout.Duration < 5*time.Second {
 		errs = append(errs, errors.New("download.stall_timeout must be >= 5s"))

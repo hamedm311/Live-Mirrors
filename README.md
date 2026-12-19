@@ -16,7 +16,9 @@
                                   ← mtime = Last-Modified ← rename اتمیک
 ```
 
-## ویژگی‌های فاز ۱
+## ویژگی‌ها
+
+### فاز ۱: هسته
 
 - **HIT** مستقیم توسط nginx سرو می‌شود و برنامه در مسیر آن نیست. `Last-Modified` و `ETag` با سورس یکسان می‌ماند.
 - **MISS** بلافاصله استریم می‌شود. Range، HEAD و درخواست‌های شرطی هم کار می‌کنند.
@@ -33,6 +35,27 @@
   - پراکسی فقط به سورسِ تعریف‌شده‌ی هر میرور انجام می‌شود.
   - Cookie و Authorization به سورس فرستاده نمی‌شوند.
 - **کانفیگ nginx تراکنشی است:** بکاپ، نوشتن، `nginx -t`، reload و در صورت خطا Rollback خودکار.
+
+### فاز ۲: بازبینی، دیسک، پهنای باند
+- **ثبت HIT:** nginx درخواست‌های HIT را هم گزارش می‌دهد. daemon آن‌ها را در حافظه جمع می‌کند و هر ۱۰ ثانیه یک‌جا در دیتابیس می‌نویسد. از این داده برای LRU و آمار روزانه (`traffic`) استفاده می‌شود.
+- **بازبینی (revalidation):**
+  - برای هر فایل `next_check_at` نگه داشته می‌شود. مقدار پیش‌فرض بازبینی ۲۴ ساعت است و برای هر میرور یا هر قانون قابل تغییر است.
+  - چک با یک GET شرطی (`If-None-Match` و `If-Modified-Since`) همراه با `Range: bytes=0-0` انجام می‌شود. اگر فایل تغییر نکرده باشد، سورس فقط 304 برمی‌گرداند و بدنه‌ای منتقل نمی‌شود.
+  - اگر فایل تغییر کرده باشد، یک job از نوع `refresh` ساخته می‌شود. تا وقتی فایل جدید کامل نشده، فایل قبلی سرو می‌شود و بعد به‌صورت اتمیک جایگزین می‌شود.
+  - اگر فایل از سورس حذف شده باشد (404)، **نسخه‌ی محلی نگه داشته می‌شود** و فقط در ستون NOTE ثبت می‌شود.
+- **قوانین (rules):** اولین قانونی که منطبق شود اعمال می‌شود.
+  - `PATTERN:nostore`: فایل همیشه پراکسی می‌شود و هرگز ذخیره نمی‌شود.
+  - `PATTERN:6h`: بازه‌ی بازبینی اختصاصی برای فایل‌های منطبق.
+  - شکل‌های الگو:
+    - `*.txt`: الگو روی نام فایل.
+    - `/a/*/x.tgz`: الگو روی کل مسیر (`*` از `/` عبور نمی‌کند).
+    - `/latest/`: پیشوند مسیر.
+- **سهمیه‌ی دیسک:** برای هر میرور می‌توان سقف حجم گذاشت. از سقف که بگذرد، کم‌استفاده‌ترین فایل‌ها (LRU) حذف می‌شوند تا حجم به ۹۰٪ سقف برگردد. قبل از هر دانلود هم جا رزرو می‌شود. فایلی که از کل سهمیه بزرگ‌تر باشد، failed دائمی می‌گیرد.
+- **حداقل فضای آزاد:** روی هر فایل‌سیستم حداقل `max(min_free, min_free_percent)` فضا آزاد نگه داشته می‌شود. اگر کمتر شود، اول LRU حذف می‌شود. اگر باز هم جا نبود، دانلود با خطای موقت بعداً دوباره تلاش می‌شود.
+- **محافظت از فایل‌ها هنگام حذف:** فایل‌های تازه‌دانلودشده (`evict_min_age`) و فایل‌هایی که در حال دانلودند حذف نمی‌شوند.
+- **محدودیت پهنای باند:** یک سقف سراسری (`download.max_bandwidth`) و یک سقف برای هر میرور (`-bandwidth`). این محدودیت فقط روی دانلودهای پس‌زمینه اعمال می‌شود، نه روی MISSهایی که مستقیم به کاربر استریم می‌شوند.
+- **لغو job:** در حال اجرا یا در صف. فایل نیمه‌کاره پاک می‌شود.
+- **مدیریت فایل‌ها:** لیست با مرتب‌سازی، حذف، refresh یا check فوری، و `reconcile` برای ایندکس کردن فایل‌هایی که از قبل روی دیسک هستند (مثلاً بعد از کپی یک میرور قدیمی).
 
 ## نصب و ارتقا
 
@@ -56,14 +79,26 @@ sudo livemirror mirror list
 sudo livemirror mirror set directadmin -concurrency 4 -max-size 5G
 sudo livemirror mirror set directadmin -tls-cert /etc/letsencrypt/live/directadmin.hostbaran.com/fullchain.pem \
                                        -tls-key  /etc/letsencrypt/live/directadmin.hostbaran.com/privkey.pem
+sudo livemirror mirror set directadmin -revalidate 24h -quota 50G -bandwidth 20M
+sudo livemirror mirror set directadmin -rule '*.txt:10m' -rule '/latest/:nostore'   # جایگزین کل لیست قوانین
+sudo livemirror mirror set directadmin -clear-rules
 sudo livemirror mirror set directadmin -disable      # حذف server block
 sudo livemirror mirror rm directadmin                # فایل‌های روی دیسک حذف نمی‌شوند
 
 sudo livemirror prefetch directadmin /services/ioncube_14.4.0/ioncube_loaders_lin_aarch64.tar.gz
 sudo livemirror jobs -status failed
 sudo livemirror jobs retry 12
+sudo livemirror jobs cancel 13
 sudo livemirror active
 sudo livemirror stats
+
+sudo livemirror files -mirror directadmin -sort lru        # recent|lru|size|hits|check|path
+sudo livemirror files rm directadmin /services/x.tgz
+sudo livemirror files refresh -check directadmin /services/x.tgz   # فقط بازبینی فوری
+sudo livemirror files refresh directadmin /services/x.tgz          # دانلود دوباره
+sudo livemirror files reconcile directadmin
+sudo livemirror disk
+sudo livemirror traffic -days 30
 sudo livemirror nginx preview directadmin
 sudo livemirror nginx apply -force
 ```
@@ -96,6 +131,12 @@ sudo livemirror mirror set directadmin -tls-cert ... -tls-key ...
 | `/var/log/nginx/livemirror-<id>.{access,error}.log` | لاگ هر میرور. ستون `cache=HIT/MISS` را دارد. |
 | `journalctl -u livemirror` | لاگ JSON خود daemon |
 
+## نکات عملیاتی
+
+- **ری‌استارت daemon:** بعد از هر ری‌استارت، هر worker در nginx اولین اعلانش را از دست می‌دهد (`send() to syslog failed` در error log) و بعد دوباره وصل می‌شود. اگر آن اعلان یک MISS باشد، درخواست بعدی دوباره فایل را در صف قرار می‌دهد.
+- **فایل‌های بدون بازبینی:** برای فایلی که بازبینی‌اش `0` است، `files refresh -check` عملاً کاری نمی‌کند. برای گرفتن نسخه‌ی تازه از `files refresh` استفاده کنید.
+- **بکاپ دیتابیس:** قبل از ارتقا، دیتابیس را در `/var/lib/livemirror/db-backups/` کپی کنید. migrationها خودکار اجرا می‌شوند.
+
 ## تست
 
 ```bash
@@ -106,7 +147,7 @@ make race     # همراه با race detector
 ## نقشه‌ی راه
 
 - [x] **فاز ۱:** هسته (nginx، صف، Worker، CLI، نصب)
-- [ ] **فاز ۲:** بازبینی فایل‌های تغییرکرده (TTL و ETag)، سهمیه و پاک‌سازی LRU دیسک، محدودیت پهنای باند، لغو job
+- [x] **فاز ۲:** بازبینی فایل‌های تغییرکرده، قوانین، سهمیه و LRU، حداقل فضای آزاد، پهنای باند، لغو job، آمار روزانه
 - [ ] **فاز ۳:** پنل وب روی IP:Port با ورود امن، داشبورد زنده، مدیریت میرورها، صف و فایل‌ها، و صدور SSL
 - [ ] **فاز ۴:** مانیتورینگ و هشدار قابل تنظیم (تلگرام، ایمیل یا وب‌هوک) و Prometheus
 - [ ] **فاز ۵:** آماده‌سازی prod (SELinux، تست بار، مستندات انتقال)

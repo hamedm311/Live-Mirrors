@@ -20,6 +20,7 @@ import (
 	"livemirror/internal/nginxconf"
 	"livemirror/internal/queue"
 	"livemirror/internal/store"
+	"livemirror/internal/units"
 )
 
 func runCLI(g globals, args []string) error {
@@ -35,6 +36,12 @@ func runCLI(g globals, args []string) error {
 		return cmdActive(g, c)
 	case "stats":
 		return cmdStats(g, c)
+	case "files", "file":
+		return cmdFiles(g, c, args[1:])
+	case "disk":
+		return cmdDisk(g, c)
+	case "traffic":
+		return cmdTraffic(g, c, args[1:])
 	case "nginx":
 		return cmdNginx(g, c, args[1:])
 	}
@@ -70,14 +77,15 @@ func cmdMirror(g globals, c *client.Client, args []string) error {
 			return nil
 		}
 		w := table()
-		fmt.Fprintln(w, "ID\tENABLED\tDOMAINS\tORIGIN\tROOT\tFILES\tSIZE\tQUEUED\tFAILED")
+		fmt.Fprintln(w, "ID\tENABLED\tDOMAINS\tORIGIN\tROOT\tFILES\tSIZE\tQUOTA\tREVALIDATE\tRULES\tQUEUED\tFAILED")
 		for _, m := range list {
 			st := m.Stats
 			if st == nil {
 				st = &store.MirrorStats{}
 			}
-			fmt.Fprintf(w, "%s\t%v\t%s\t%s\t%s\t%d\t%s\t%d\t%d\n", m.ID, m.Enabled, strings.Join(m.Domains, ","),
-				m.Origin, m.Root, st.Files, humanBytes(st.FilesBytes),
+			fmt.Fprintf(w, "%s\t%v\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%d\t%d\t%d\n", m.ID, m.Enabled, strings.Join(m.Domains, ","),
+				m.Origin, m.Root, st.Files, humanBytes(st.FilesBytes), limitText(m.MaxDiskBytes, ""),
+				revalText(m.RevalidateAfter), len(m.Rules),
 				st.Jobs[model.JobQueued]+st.Jobs[model.JobRunning], st.Jobs[model.JobFailed])
 		}
 		return w.Flush()
@@ -132,6 +140,12 @@ func mirrorAddOrSet(g globals, c *client.Client, id string, args []string) error
 	fEnable := fs.Bool("enable", false, "enable the mirror")
 	fDisable := fs.Bool("disable", false, "disable the mirror")
 	fNoMkdir := fs.Bool("no-mkdir", false, "do not create the root directory")
+	fReval := fs.String("revalidate", "", "re-check stored files against the origin after this long (e.g. 24h, 7d, 0 = never)")
+	fQuota := fs.String("quota", "", "max stored bytes, LRU files are evicted beyond it (e.g. 50G, 0 = unlimited)")
+	fBW := fs.String("bandwidth", "", "max background download speed per second (e.g. 10M, 0 = unlimited)")
+	var fRules ruleFlags
+	fs.Var(&fRules, "rule", "PATTERN:nostore or PATTERN:DURATION (repeatable; replaces the rule list)")
+	fClear := fs.Bool("clear-rules", false, "remove all rules")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -158,6 +172,33 @@ func mirrorAddOrSet(g globals, c *client.Client, id string, args []string) error
 			return err
 		}
 		in.MaxFileSize = &n
+	}
+	if set["revalidate"] {
+		d, err := model.ParseDuration(*fReval)
+		if err != nil {
+			return err
+		}
+		in.RevalidateAfter = &d
+	}
+	for name, dst := range map[string]**int64{"quota": &in.MaxDiskBytes, "bandwidth": &in.MaxBandwidth} {
+		if set[name] {
+			v := map[string]string{"quota": *fQuota, "bandwidth": *fBW}[name]
+			n, err := parseSize(v)
+			if err != nil {
+				return err
+			}
+			*dst = &n
+		}
+	}
+	if set["rule"] && *fClear {
+		return errors.New("-rule and -clear-rules are mutually exclusive")
+	}
+	if set["rule"] || *fClear {
+		rules := []model.Rule(fRules)
+		if rules == nil {
+			rules = []model.Rule{}
+		}
+		in.Rules = &rules
 	}
 	if set["enable"] && set["disable"] {
 		return errors.New("-enable and -disable are mutually exclusive")
@@ -199,8 +240,13 @@ func mirrorAddOrSet(g globals, c *client.Client, id string, args []string) error
 		verb = "created"
 	}
 	m := res.Mirror
-	fmt.Printf("mirror %s %s\n  domains: %s\n  origin:  %s\n  root:    %s\n  enabled: %v\n",
+	fmt.Printf("mirror %s %s\n  domains:    %s\n  origin:     %s\n  root:       %s\n  enabled:    %v\n",
 		m.ID, verb, strings.Join(m.Domains, ", "), m.Origin, m.Root, m.Enabled)
+	fmt.Printf("  revalidate: %s\n  quota:      %s\n  bandwidth:  %s\n", revalText(m.RevalidateAfter),
+		limitText(m.MaxDiskBytes, ""), limitText(m.MaxBandwidth, "/s"))
+	for _, r := range m.Rules {
+		fmt.Printf("  rule:       %s\n", r)
+	}
 	printApply(res.Nginx)
 	return nil
 }
@@ -281,6 +327,16 @@ func cmdPrefetch(g globals, c *client.Client, args []string) error {
 }
 
 func cmdJobs(g globals, c *client.Client, args []string) error {
+	if len(args) > 0 && args[0] == "cancel" {
+		if len(args) != 2 {
+			return errors.New("usage: jobs cancel <job-id>")
+		}
+		if err := c.Do(ctx(), http.MethodPost, "/api/v1/jobs/"+url.PathEscape(args[1])+"/cancel", nil, nil, nil); err != nil {
+			return err
+		}
+		fmt.Printf("job %s cancelled\n", args[1])
+		return nil
+	}
 	if len(args) > 0 && args[0] == "retry" {
 		if len(args) != 2 {
 			return errors.New("usage: jobs retry <job-id>")
@@ -378,8 +434,16 @@ func cmdStats(g globals, c *client.Client) error {
 	}
 	fmt.Printf("uptime: %s\n", (time.Duration(res.Uptime) * time.Second).String())
 	s := res.SinceStart
-	fmt.Printf("since start: %d notifications, %d queued, %d completed (%s), %d failed, %d retries, %d ignored\n\n",
-		s["notifications"], s["enqueued"], s["completed"], humanBytes(s["bytes_fetched"]), s["failed"], s["retried"], s["ignored"])
+	ratio := "-"
+	if s["hits"]+s["misses"] > 0 {
+		ratio = fmt.Sprintf("%.1f%%", float64(s["hits"])*100/float64(s["hits"]+s["misses"]))
+	}
+	fmt.Printf("requests:  %d hits (%s from disk), %d misses (%s proxied), hit ratio %s\n",
+		s["hits"], humanBytes(s["hit_bytes"]), s["misses"], humanBytes(s["miss_bytes"]), ratio)
+	fmt.Printf("downloads: %d queued, %d completed (%s), %d failed, %d retries, %d cancelled\n",
+		s["enqueued"], s["completed"], humanBytes(s["bytes_fetched"]), s["failed"], s["retried"], s["cancelled"])
+	fmt.Printf("checks:    %d revalidations, %d changed on origin, %d errors\n", s["checks"], s["check_changed"], s["check_errors"])
+	fmt.Printf("evictions: %d files (%s)\n\n", s["evicted"], humanBytes(s["evicted_bytes"]))
 	w := table()
 	fmt.Fprintln(w, "MIRROR\tFILES\tSIZE\tQUEUED\tRUNNING\tDONE\tFAILED\tMISSES")
 	for id, st := range res.Mirrors {
@@ -424,46 +488,35 @@ func cmdNginx(g globals, c *client.Client, args []string) error {
 
 // ------------------------------------------------------------------ helpers
 
-func humanBytes(n int64) string {
-	if n < 0 {
-		return "?"
+func humanBytes(n int64) string { return units.FormatBytes(n) }
+
+func parseSize(s string) (int64, error) { return units.ParseSize(s) }
+
+func limitText(n int64, suffix string) string {
+	if n <= 0 {
+		return "unlimited"
 	}
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%dB", n)
-	}
-	div, exp := int64(unit), 0
-	for m := n / unit; m >= unit; m /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f%ciB", float64(n)/float64(div), "KMGTPE"[exp])
+	return units.FormatBytes(n) + suffix
 }
 
-func parseSize(s string) (int64, error) {
-	s = strings.ToUpper(strings.TrimSpace(s))
-	s = strings.TrimSuffix(strings.TrimSuffix(s, "B"), "I")
-	mult := int64(1)
-	if s != "" {
-		switch s[len(s)-1] {
-		case 'K':
-			mult = 1 << 10
-		case 'M':
-			mult = 1 << 20
-		case 'G':
-			mult = 1 << 30
-		case 'T':
-			mult = 1 << 40
-		}
-		if mult > 1 {
-			s = s[:len(s)-1]
-		}
+func revalText(d model.Duration) string {
+	if d == 0 {
+		return "never"
 	}
-	n, err := strconv.ParseFloat(s, 64)
-	if err != nil || n < 0 {
-		return 0, fmt.Errorf("invalid size %q (examples: 0, 500M, 2G)", s)
+	return d.String()
+}
+
+type ruleFlags []model.Rule
+
+func (r *ruleFlags) String() string { return fmt.Sprint(*r) }
+
+func (r *ruleFlags) Set(v string) error {
+	rule, err := model.ParseRule(v)
+	if err != nil {
+		return err
 	}
-	return int64(n * float64(mult)), nil
+	*r = append(*r, rule)
+	return nil
 }
 
 func truncate(s string, n int) string {

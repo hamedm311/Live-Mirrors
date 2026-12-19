@@ -1,0 +1,197 @@
+package queue
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"livemirror/internal/fetcher"
+	"livemirror/internal/pathutil"
+	"livemirror/internal/store"
+)
+
+const revalidateBatch = 500
+
+func (m *Manager) revalidateLoop(ctx context.Context) {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for {
+		m.revalidateDue(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-m.revalWake:
+		}
+	}
+}
+
+func (m *Manager) revalidateDue(ctx context.Context) {
+	for ctx.Err() == nil {
+		due, err := m.st.DueChecks(ctx, time.Now(), revalidateBatch)
+		if err != nil {
+			if ctx.Err() == nil {
+				m.log.Error("load due revalidations", "err", err)
+			}
+			return
+		}
+		if len(due) == 0 {
+			return
+		}
+		sem := make(chan struct{}, m.cfg.RevalidateWorkers)
+		var wg sync.WaitGroup
+		for _, f := range due {
+			sem <- struct{}{}
+			wg.Add(1)
+			go func() {
+				defer func() { <-sem; wg.Done() }()
+				m.checkFile(ctx, f)
+			}()
+		}
+		wg.Wait()
+		if len(due) < revalidateBatch {
+			return
+		}
+	}
+}
+
+// checkFile asks the origin whether a stored file changed and queues a
+// refresh download when it did. The stored copy keeps being served until
+// the new one is atomically moved into place.
+func (m *Manager) checkFile(ctx context.Context, f store.FileRecord) {
+	mir, ok := m.mirror(f.MirrorID)
+	if !ok || !mir.Enabled {
+		return
+	}
+	now := time.Now()
+	pol := mir.Policy(f.Path)
+	if pol.Revalidate <= 0 || pol.NoStore {
+		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, time.Time{}, "")
+		return
+	}
+	next := now.Add(pol.Revalidate)
+	dest, err := pathutil.FSPath(mir.Root, f.Path)
+	if err != nil {
+		return
+	}
+	if _, err := os.Stat(dest); os.IsNotExist(err) {
+		_ = m.st.DeleteFileRecord(ctx, f.MirrorID, f.Path) // deleted by hand: forget it
+		return
+	}
+	if m.isActive(f.MirrorID, f.Path) {
+		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, now.Add(5*time.Minute), "")
+		return
+	}
+	k := fetcher.Known{ETag: f.ETag, Size: f.Size}
+	if f.LastModified != nil {
+		k.LastModified = *f.LastModified
+	}
+	res, err := m.f.Check(ctx, mir.FetchURL(f.Path), k)
+	if ctx.Err() != nil {
+		return
+	}
+	m.counters.Checks.Add(1)
+	log := m.log.With("mirror", f.MirrorID, "path", f.Path)
+	switch {
+	case err != nil:
+		m.counters.CheckErrors.Add(1)
+		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, now.Add(min(pol.Revalidate, 30*time.Minute)), err.Error())
+		log.Warn("revalidation failed", "err", err)
+	case res.Gone:
+		// Keep serving the local copy: an origin dropping old releases must
+		// not break the mirror. The admin can delete it explicitly.
+		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, next,
+			fmt.Sprintf("HTTP %d on origin; local copy kept", res.HTTPStatus))
+		log.Info("file gone on origin, local copy kept", "status", res.HTTPStatus)
+	case res.Changed:
+		m.counters.CheckChanged.Add(1)
+		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, next, "")
+		out, err := m.Enqueue(ctx, f.MirrorID, f.Path, EnqueueOptions{Reason: ReasonRefresh, Refresh: true})
+		log.Info("file changed on origin, refresh queued", "outcome", out, "err", err,
+			"old_size", f.Size, "new_size", res.Size, "old_etag", f.ETag, "new_etag", res.ETag)
+	default:
+		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, next, "")
+	}
+}
+
+// ScheduleCheck makes files due for revalidation right away.
+func (m *Manager) ScheduleCheck(ctx context.Context, mirrorID, p string) error {
+	if err := m.st.ScheduleCheck(ctx, mirrorID, p); err != nil {
+		return err
+	}
+	signal(m.revalWake)
+	return nil
+}
+
+// RecomputeChecks re-derives the revalidation schedule of a mirror after its
+// settings or rules changed.
+func (m *Manager) RecomputeChecks(ctx context.Context, mirrorID string) {
+	mir, ok := m.mirror(mirrorID)
+	if !ok {
+		return
+	}
+	n, err := m.st.RecomputeNextChecks(ctx, mirrorID, func(p string) time.Duration { return mir.Policy(p).Revalidate })
+	if err != nil {
+		m.log.Error("recompute revalidation schedule", "mirror", mirrorID, "err", err)
+		return
+	}
+	m.log.Info("revalidation schedule recomputed", "mirror", mirrorID, "files", n)
+	signal(m.revalWake)
+	signal(m.diskWake)
+}
+
+// Reconcile scans a mirror root and makes the files table match the disk
+// (useful after copying an existing mirror in, or deleting files by hand).
+func (m *Manager) Reconcile(ctx context.Context, mirrorID string) (store.ReconcileResult, error) {
+	mir, ok := m.mirror(mirrorID)
+	if !ok {
+		return store.ReconcileResult{}, ErrUnknownMirror
+	}
+	root := filepath.Clean(mir.Root)
+	disk := map[string]store.DiskFile{}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil // unreadable entry: skip
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if d.IsDir() {
+			if p == filepath.Join(root, pathutil.TmpDirName) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return nil
+		}
+		reqPath, err := pathutil.ValidateRequestPath("/" + filepath.ToSlash(rel))
+		if err != nil {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		disk[reqPath] = store.DiskFile{Size: info.Size(), ModTime: info.ModTime()}
+		return nil
+	})
+	if err != nil {
+		return store.ReconcileResult{}, err
+	}
+	res, err := m.st.ReconcileFiles(ctx, mirrorID, disk, func(p string) time.Duration { return mir.Policy(p).Revalidate })
+	if err == nil {
+		m.log.Info("reconciled", "mirror", mirrorID, "scanned", res.Scanned, "added", res.Added,
+			"updated", res.Updated, "removed", res.Removed)
+		signal(m.diskWake)
+	}
+	return res, err
+}

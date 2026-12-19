@@ -2,14 +2,18 @@
 package model
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"livemirror/internal/units"
 )
 
 var (
@@ -26,18 +30,149 @@ var forbiddenTrees = []string{"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64",
 // Directories that are fine as parents but not as a root themselves.
 var forbiddenExact = []string{"/", "/var", "/var/lib", "/home", "/mnt", "/srv", "/opt", "/tmp", "/var/www"}
 
+// DefaultRevalidate is the revalidation interval of new mirrors.
+const DefaultRevalidate = Duration(24 * time.Hour)
+
 type Mirror struct {
-	ID             string    `json:"id"`
-	Domains        []string  `json:"domains"`
-	Origin         string    `json:"origin"`
-	Root           string    `json:"root"`
-	Enabled        bool      `json:"enabled"`
-	MaxConcurrency int       `json:"max_concurrency"`
-	MaxFileSize    int64     `json:"max_file_size"`
-	TLSCert        string    `json:"tls_cert"`
-	TLSKey         string    `json:"tls_key"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID             string   `json:"id"`
+	Domains        []string `json:"domains"`
+	Origin         string   `json:"origin"`
+	Root           string   `json:"root"`
+	Enabled        bool     `json:"enabled"`
+	MaxConcurrency int      `json:"max_concurrency"`
+	MaxFileSize    int64    `json:"max_file_size"`
+	TLSCert        string   `json:"tls_cert"`
+	TLSKey         string   `json:"tls_key"`
+	// RevalidateAfter: how long a stored file is trusted before it is
+	// re-checked against the origin (0 = never).
+	RevalidateAfter Duration `json:"revalidate_after"`
+	// MaxDiskBytes caps the stored bytes; least recently used files are
+	// evicted beyond it (0 = unlimited).
+	MaxDiskBytes int64 `json:"max_disk_bytes"`
+	// MaxBandwidth limits background downloads in bytes/s (0 = unlimited).
+	MaxBandwidth int64     `json:"max_bandwidth"`
+	Rules        []Rule    `json:"rules"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// Duration is a time.Duration that is "24h"/"10m"/"0" in JSON.
+type Duration time.Duration
+
+func (d Duration) D() time.Duration { return time.Duration(d) }
+
+func (d Duration) String() string { return units.FormatDuration(time.Duration(d)) }
+
+func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(d.String()) }
+
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		var secs int64
+		if err := json.Unmarshal(b, &secs); err != nil {
+			return fmt.Errorf("invalid duration %s", b)
+		}
+		*d = Duration(time.Duration(secs) * time.Second)
+		return nil
+	}
+	v, err := ParseDuration(s)
+	*d = v
+	return err
+}
+
+// ParseDuration accepts Go durations plus "0"/"never" and a "d" (day) unit.
+func ParseDuration(s string) (Duration, error) {
+	s = strings.TrimSpace(strings.ToLower(s))
+	switch s {
+	case "0", "", "never", "off":
+		return 0, nil
+	}
+	if strings.HasSuffix(s, "d") {
+		var days float64
+		if _, err := fmt.Sscanf(strings.TrimSuffix(s, "d"), "%g", &days); err == nil && days > 0 {
+			return Duration(time.Duration(days * float64(24*time.Hour))), nil
+		}
+	}
+	v, err := time.ParseDuration(s)
+	if err != nil || v < 0 {
+		return 0, fmt.Errorf("invalid duration %q (examples: 10m, 6h, 7d, 0)", s)
+	}
+	return Duration(v), nil
+}
+
+// Rule overrides the mirror policy for matching paths; the first match wins.
+//
+// Match forms:
+//   - "*.txt"            no slash: glob against the file name
+//   - "/services/all/*"  starts with '/': glob against the full path ('*' stops at '/')
+//   - "/latest/"         starts and ends with '/': path prefix
+type Rule struct {
+	Match string `json:"match"`
+	// NoStore: always proxy, never keep a local copy.
+	NoStore bool `json:"no_store,omitempty"`
+	// Revalidate overrides RevalidateAfter (nil = mirror default, 0 = never).
+	Revalidate *Duration `json:"revalidate,omitempty"`
+}
+
+func (r Rule) Matches(p string) bool {
+	switch {
+	case strings.HasPrefix(r.Match, "/") && strings.HasSuffix(r.Match, "/"):
+		return strings.HasPrefix(p, r.Match)
+	case strings.Contains(r.Match, "/"):
+		ok, _ := path.Match(r.Match, p)
+		return ok
+	default:
+		ok, _ := path.Match(r.Match, path.Base(p))
+		return ok
+	}
+}
+
+func (r Rule) String() string {
+	switch {
+	case r.NoStore:
+		return r.Match + ":nostore"
+	case r.Revalidate != nil:
+		return r.Match + ":" + r.Revalidate.String()
+	}
+	return r.Match
+}
+
+// ParseRule parses the CLI form PATTERN:nostore or PATTERN:DURATION.
+func ParseRule(s string) (Rule, error) {
+	i := strings.LastIndex(s, ":")
+	if i <= 0 {
+		return Rule{}, fmt.Errorf("rule %q must look like PATTERN:nostore or PATTERN:10m", s)
+	}
+	r := Rule{Match: s[:i]}
+	if act := strings.ToLower(s[i+1:]); act == "nostore" || act == "no-store" {
+		r.NoStore = true
+	} else {
+		d, err := ParseDuration(act)
+		if err != nil {
+			return Rule{}, err
+		}
+		r.Revalidate = &d
+	}
+	return r, nil
+}
+
+// Policy is the effective behaviour for one path.
+type Policy struct {
+	NoStore    bool
+	Revalidate time.Duration // 0 = never
+}
+
+func (m *Mirror) Policy(p string) Policy {
+	for _, r := range m.Rules {
+		if r.Matches(p) {
+			pol := Policy{NoStore: r.NoStore, Revalidate: m.RevalidateAfter.D()}
+			if r.Revalidate != nil {
+				pol.Revalidate = r.Revalidate.D()
+			}
+			return pol
+		}
+	}
+	return Policy{Revalidate: m.RevalidateAfter.D()}
 }
 
 // PrimaryDomain is the first domain: nginx reports it as $server_name.
@@ -105,6 +240,36 @@ func (m *Mirror) Normalize() error {
 	}
 	if m.MaxFileSize < 0 {
 		errs = append(errs, errors.New("max_file_size must be >= 0 (0 = unlimited)"))
+	}
+
+	if m.RevalidateAfter < 0 || (m.RevalidateAfter > 0 && m.RevalidateAfter.D() < time.Minute) {
+		errs = append(errs, errors.New("revalidate_after must be 0 (never) or at least 1m"))
+	}
+	if m.MaxDiskBytes < 0 {
+		errs = append(errs, errors.New("max_disk_bytes must be >= 0 (0 = unlimited)"))
+	}
+	if m.MaxBandwidth < 0 || (m.MaxBandwidth > 0 && m.MaxBandwidth < 16<<10) {
+		errs = append(errs, errors.New("max_bandwidth must be 0 (unlimited) or at least 16K bytes/s"))
+	}
+	if len(m.Rules) > 100 {
+		errs = append(errs, errors.New("at most 100 rules per mirror"))
+	}
+	if m.Rules == nil {
+		m.Rules = []Rule{}
+	}
+	for i := range m.Rules {
+		r := &m.Rules[i]
+		r.Match = strings.TrimSpace(r.Match)
+		if _, err := path.Match(r.Match, ""); err != nil || r.Match == "" || len(r.Match) > 512 ||
+			strings.ContainsAny(r.Match, "\x00\n\r") {
+			errs = append(errs, fmt.Errorf("rule %d: invalid pattern %q", i+1, r.Match))
+		}
+		if r.NoStore && r.Revalidate != nil {
+			errs = append(errs, fmt.Errorf("rule %d: no_store and revalidate are exclusive", i+1))
+		}
+		if r.Revalidate != nil && *r.Revalidate != 0 && r.Revalidate.D() < time.Minute {
+			errs = append(errs, fmt.Errorf("rule %d: revalidate must be 0 or at least 1m", i+1))
+		}
 	}
 
 	m.TLSCert, m.TLSKey = strings.TrimSpace(m.TLSCert), strings.TrimSpace(m.TLSKey)

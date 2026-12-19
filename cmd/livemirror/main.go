@@ -33,18 +33,37 @@ Daemon:
 Mirrors:
   mirror list
   mirror show <id>
-  mirror add  -id ID -domain D[,D2] -origin URL -root DIR [-concurrency N] [-max-size SIZE]
-              [-tls-cert FILE -tls-key FILE] [-disabled]
-  mirror set  <id> [-domain ..] [-origin ..] [-root ..] [-concurrency N] [-max-size SIZE]
-              [-tls-cert FILE -tls-key FILE] [-enable | -disable]
+  mirror add  -id ID -domain D[,D2] -origin URL -root DIR [mirror flags]
+  mirror set  <id> [-domain ..] [-origin ..] [-root ..] [mirror flags] [-enable | -disable]
   mirror rm   <id>              remove the mirror (files on disk are kept)
 
+  mirror flags:
+    -concurrency N              parallel downloads (default 2)
+    -max-size SIZE              largest file to store (e.g. 5G, 0 = unlimited)
+    -revalidate DUR             re-check stored files after DUR (default 24h, 0 = never)
+    -quota SIZE                 max stored bytes; LRU files are evicted beyond it
+    -bandwidth SIZE             max background download speed per second
+    -rule PATTERN:nostore       never store matching paths (always proxy)
+    -rule PATTERN:DUR           revalidate matching paths after DUR
+                                (repeatable, replaces the list; -clear-rules removes all)
+                                PATTERN: *.txt (file name) | /a/*/b.tgz (full path) | /latest/ (prefix)
+    -tls-cert FILE -tls-key FILE
+
 Queue:
-  prefetch <id> <path>...       queue files for download without waiting for a miss
+  prefetch [-force] <id> <path>...   queue files without waiting for a miss
   jobs [-status S] [-mirror ID] [-q TEXT] [-limit N] [-offset N]
   jobs retry <job-id>
+  jobs cancel <job-id>
   active                        downloads in progress
   stats
+
+Files and storage:
+  files [-mirror ID] [-q TEXT] [-sort recent|lru|size|hits|check|path] [-limit N]
+  files rm <id> <path>...       delete stored files (next request fetches them again)
+  files refresh [-check] <id> <path>...   download again (or only re-check) now
+  files reconcile <id>          index files already on disk / forget vanished ones
+  disk                          usage, quotas and free space
+  traffic [-mirror ID] [-days N]   daily hits / misses
 
 nginx:
   nginx apply [-force]          regenerate and reload the mirror server blocks
