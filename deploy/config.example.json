@@ -1,0 +1,32 @@
+{
+  "db_path": "/var/lib/livemirror/livemirror.db",
+  "notify_socket": "/run/livemirror/notify.sock",
+  "notify_socket_group": "nginx",
+  "admin_socket": "/run/livemirror/admin.sock",
+  "admin_socket_group": "livemirror",
+  "log_level": "info",
+  "queue": {
+    "workers": 4,
+    "max_attempts": 6,
+    "negative_ttl": "10m"
+  },
+  "download": {
+    "user_agent": "LiveMirror/1.0",
+    "connect_timeout": "15s",
+    "header_timeout": "60s",
+    "stall_timeout": "90s"
+  },
+  "nginx": {
+    "sites_dir": "/etc/nginx/livemirror/sites",
+    "backup_dir": "/var/lib/livemirror/nginx-backups",
+    "keep_backups": 20,
+    "test_cmd": ["sudo", "-n", "/usr/sbin/nginx", "-t"],
+    "reload_cmd": ["sudo", "-n", "/usr/bin/systemctl", "reload", "nginx"],
+    "resolver": "",
+    "trusted_ca": "/etc/pki/tls/certs/ca-bundle.crt",
+    "log_dir": "/var/log/nginx",
+    "acme_root": "/var/www/livemirror-acme",
+    "listen_http": ["80", "[::]:80"],
+    "listen_https": ["443", "[::]:443"]
+  }
+}

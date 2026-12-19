@@ -1,0 +1,32 @@
+[Unit]
+Description=LiveMirror - lazy pull-through mirror manager
+Documentation=file:///opt/livemirror/README.md
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=livemirror
+Group=livemirror
+SupplementaryGroups=nginx
+ExecStart=/usr/local/bin/livemirror -config /etc/livemirror/config.json serve
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+UMask=0022
+LimitNOFILE=65536
+
+RuntimeDirectory=livemirror
+RuntimeDirectoryMode=0755
+StateDirectory=livemirror
+StateDirectoryMode=0750
+
+# Hardening. sudo (nginx -t / reload) must keep working, so nothing that
+# implies NoNewPrivileges= (ProtectKernel*, LockPersonality, SystemCallFilter...).
+ProtectSystem=full
+ReadWritePaths=/etc/nginx/livemirror
+PrivateTmp=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

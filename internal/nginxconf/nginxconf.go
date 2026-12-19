@@ -1,0 +1,450 @@
+// Package nginxconf renders one nginx server block per mirror and applies the
+// set transactionally: backup, write, `nginx -t`, reload, and automatic
+// rollback when the test or the reload fails.
+package nginxconf
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"text/template"
+	"time"
+
+	"livemirror/internal/model"
+	"livemirror/internal/pathutil"
+)
+
+type Settings struct {
+	SitesDir     string
+	BackupDir    string
+	KeepBackups  int
+	TestCmd      []string
+	ReloadCmd    []string
+	Resolver     string
+	TrustedCA    string
+	LogDir       string
+	AcmeRoot     string
+	ListenHTTP   []string
+	ListenHTTPS  []string
+	NotifySocket string
+}
+
+var (
+	listenRe   = regexp.MustCompile(`^(?:\[[0-9a-fA-F:]+\]:|[0-9.]+:|\*:)?[0-9]{1,5}$`)
+	resolverRe = regexp.MustCompile(`^[0-9a-fA-F:.\[\] ]+$`)
+	safePathRe = regexp.MustCompile(`^/[A-Za-z0-9._/@+-]*$`)
+)
+
+func (s Settings) validate() error {
+	for _, l := range append(slices.Clone(s.ListenHTTP), s.ListenHTTPS...) {
+		if !listenRe.MatchString(l) {
+			return fmt.Errorf("invalid listen value %q", l)
+		}
+	}
+	for _, p := range []string{s.TrustedCA, s.LogDir, s.AcmeRoot, s.NotifySocket} {
+		if !safePathRe.MatchString(p) {
+			return fmt.Errorf("unsafe path in nginx settings: %q", p)
+		}
+	}
+	return nil
+}
+
+// Resolvers returns the configured resolver, or the nameservers listed in
+// /etc/resolv.conf (nginx does not read resolv.conf itself).
+func (s Settings) Resolvers() (string, error) {
+	if r := strings.TrimSpace(s.Resolver); r != "" {
+		if !resolverRe.MatchString(r) {
+			return "", fmt.Errorf("invalid resolver %q", r)
+		}
+		return r, nil
+	}
+	var out []string
+	if f, err := os.Open("/etc/resolv.conf"); err == nil {
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			fields := strings.Fields(sc.Text())
+			if len(fields) < 2 || fields[0] != "nameserver" {
+				continue
+			}
+			ip := net.ParseIP(strings.Split(fields[1], "%")[0])
+			if ip == nil {
+				continue
+			}
+			if ip.To4() != nil {
+				out = append(out, ip.String())
+			} else {
+				out = append(out, "["+ip.String()+"]")
+			}
+		}
+		f.Close()
+	}
+	if len(out) == 0 {
+		return "1.1.1.1 8.8.8.8", nil
+	}
+	return strings.Join(out, " "), nil
+}
+
+type siteData struct {
+	model.Mirror
+	ServerNames    string
+	OriginBase     string
+	OriginHost     string // Host header (host[:port])
+	OriginHostname string // SNI / certificate name
+	Resolver       string
+	TrustedCA      string
+	AccessLog      string
+	ErrorLog       string
+	AcmeRoot       string
+	NotifySocket   string
+	TmpDir         string
+	ListenHTTP     []string
+	ListenHTTPS    []string
+	TLS            bool
+}
+
+var siteTmpl = template.Must(template.New("site").Parse(`# Managed by LiveMirror. DO NOT EDIT: this file is regenerated from the LiveMirror database.
+# mirror: {{.ID}}
+# origin: {{.OriginBase}}
+# root:   {{.Root}}
+
+server {
+{{- range .ListenHTTP}}
+    listen {{.}};
+{{- end}}
+{{- if .TLS}}
+{{- range .ListenHTTPS}}
+    listen {{.}} ssl;
+{{- end}}
+    ssl_certificate     "{{.TLSCert}}";
+    ssl_certificate_key "{{.TLSKey}}";
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_session_cache   shared:livemirror_tls:10m;
+    ssl_session_timeout 1h;
+{{- end}}
+    server_name {{.ServerNames}};
+
+    root "{{.Root}}";
+    server_tokens off;
+    autoindex off;
+    sendfile on;
+    tcp_nopush on;
+
+    access_log "{{.AccessLog}}" livemirror_main;
+    error_log  "{{.ErrorLog}}" warn;
+
+    resolver {{.Resolver}} valid=300s ipv6=off;
+    resolver_timeout 5s;
+
+    set $lm_origin "{{.OriginBase}}";
+
+    # A file mirror only answers GET and HEAD.
+    if ($request_method !~ ^(GET|HEAD)$) {
+        return 405;
+    }
+    # Refuse traversal tricks before anything reaches the disk or the origin.
+    if ($request_uri ~* "(/\.\.|%2e%2e|%2e\.|\.%2e|%00)") {
+        return 400;
+    }
+
+    # Partial downloads of the LiveMirror worker are never served.
+    location ^~ /{{.TmpDir}}/ {
+        return 404;
+    }
+
+    # certbot --webroot challenges.
+    location ^~ /.well-known/acme-challenge/ {
+        root "{{.AcmeRoot}}";
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    # HIT: the file is already on local disk.
+    location / {
+        try_files $uri @livemirror_origin;
+        add_header X-LiveMirror-Cache HIT always;
+    }
+
+    # MISS: stream from the origin right away and notify LiveMirror, which
+    # downloads the file in the background into the same path under root.
+    location @livemirror_origin {
+        proxy_pass $lm_origin$request_uri;
+        proxy_http_version 1.1;
+        proxy_set_header Host "{{.OriginHost}}";
+        proxy_set_header Connection "";
+        proxy_set_header Accept-Encoding "";
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        proxy_set_header Referer "";
+
+        proxy_ssl_server_name on;
+        proxy_ssl_name "{{.OriginHostname}}";
+        proxy_ssl_verify on;
+        proxy_ssl_verify_depth 4;
+        proxy_ssl_trusted_certificate "{{.TrustedCA}}";
+        proxy_ssl_protocols TLSv1.2 TLSv1.3;
+        proxy_ssl_session_reuse on;
+
+        proxy_connect_timeout 15s;
+        proxy_send_timeout 60s;
+        proxy_read_timeout 120s;
+        proxy_buffering on;
+        proxy_max_temp_file_size 0;
+        proxy_redirect "{{.OriginBase}}/" /;
+
+        proxy_hide_header Set-Cookie;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Alt-Svc;
+        proxy_hide_header Report-To;
+        proxy_hide_header NEL;
+        proxy_hide_header Server-Timing;
+        proxy_hide_header CF-RAY;
+        proxy_hide_header CF-Cache-Status;
+        add_header X-LiveMirror-Cache MISS always;
+
+        access_log "{{.AccessLog}}" livemirror_main;
+        access_log syslog:server=unix:{{.NotifySocket}},facility=local7,severity=info,tag=livemirror,nohostname livemirror_notify if=$livemirror_notify;
+    }
+}
+`))
+
+// FileName is the config file of a mirror inside SitesDir.
+func FileName(id string) string { return id + ".conf" }
+
+// Render produces the server block of one mirror.
+func Render(s Settings, m model.Mirror) ([]byte, error) {
+	if err := s.validate(); err != nil {
+		return nil, err
+	}
+	if err := m.Normalize(); err != nil {
+		return nil, fmt.Errorf("mirror %s: %w", m.ID, err)
+	}
+	u, err := url.Parse(m.Origin)
+	if err != nil {
+		return nil, err
+	}
+	resolver, err := s.Resolvers()
+	if err != nil {
+		return nil, err
+	}
+	d := siteData{
+		Mirror:         m,
+		ServerNames:    strings.Join(m.Domains, " "),
+		OriginBase:     m.Origin,
+		OriginHost:     u.Host,
+		OriginHostname: u.Hostname(),
+		Resolver:       resolver,
+		TrustedCA:      s.TrustedCA,
+		AccessLog:      filepath.Join(s.LogDir, "livemirror-"+m.ID+".access.log"),
+		ErrorLog:       filepath.Join(s.LogDir, "livemirror-"+m.ID+".error.log"),
+		AcmeRoot:       s.AcmeRoot,
+		NotifySocket:   s.NotifySocket,
+		TmpDir:         pathutil.TmpDirName,
+		ListenHTTP:     s.ListenHTTP,
+		ListenHTTPS:    s.ListenHTTPS,
+		TLS:            m.TLSCert != "" && len(s.ListenHTTPS) > 0,
+	}
+	var buf bytes.Buffer
+	if err := siteTmpl.Execute(&buf, d); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// RenderAll renders every enabled mirror. Disabled mirrors get no server
+// block (their domains stop being served by LiveMirror).
+func RenderAll(s Settings, mirrors []model.Mirror) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	for _, m := range mirrors {
+		if !m.Enabled {
+			continue
+		}
+		b, err := Render(s, m)
+		if err != nil {
+			return nil, err
+		}
+		out[FileName(m.ID)] = b
+	}
+	return out, nil
+}
+
+type ApplyResult struct {
+	Changed    bool     `json:"changed"`
+	Files      []string `json:"files"`
+	Backup     string   `json:"backup,omitempty"`
+	TestOutput string   `json:"test_output,omitempty"`
+}
+
+// ApplyError carries the nginx output of a failed test/reload.
+type ApplyError struct {
+	Stage  string
+	Output string
+	Err    error
+}
+
+func (e *ApplyError) Error() string {
+	return fmt.Sprintf("nginx %s failed (previous configuration restored): %v\n%s", e.Stage, e.Err, e.Output)
+}
+
+type Applier struct {
+	s  Settings
+	mu sync.Mutex
+}
+
+func NewApplier(s Settings) *Applier { return &Applier{s: s} }
+
+// Apply makes SitesDir contain exactly files and reloads nginx. Without
+// force, nothing happens when the files are already identical.
+func (a *Applier) Apply(ctx context.Context, files map[string][]byte, force bool) (*ApplyResult, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if err := os.MkdirAll(a.s.SitesDir, 0o755); err != nil {
+		return nil, err
+	}
+	current, err := readConfs(a.s.SitesDir)
+	if err != nil {
+		return nil, err
+	}
+	res := &ApplyResult{Files: slices.Sorted(maps.Keys(files))}
+	if !force && maps.EqualFunc(current, files, bytes.Equal) {
+		return res, nil
+	}
+	res.Changed = true
+
+	if len(current) > 0 {
+		res.Backup = filepath.Join(a.s.BackupDir, time.Now().UTC().Format("20060102T150405.000Z"))
+		if err := writeDir(res.Backup, current); err != nil {
+			return nil, fmt.Errorf("backup current config: %w", err)
+		}
+		a.pruneBackups()
+	}
+
+	restore := func() {
+		_ = syncDir(a.s.SitesDir, current)
+	}
+	if err := syncDir(a.s.SitesDir, files); err != nil {
+		restore()
+		return nil, fmt.Errorf("write config: %w", err)
+	}
+	out, err := run(ctx, a.s.TestCmd)
+	res.TestOutput = out
+	if err != nil {
+		restore()
+		return res, &ApplyError{Stage: "test", Output: out, Err: err}
+	}
+	if out2, err := run(ctx, a.s.ReloadCmd); err != nil {
+		restore()
+		_, _ = run(ctx, a.s.ReloadCmd) // best effort: make nginx pick the restored files
+		return res, &ApplyError{Stage: "reload", Output: out2, Err: err}
+	}
+	return res, nil
+}
+
+// Current returns the files currently in SitesDir.
+func (a *Applier) Current() (map[string][]byte, error) { return readConfs(a.s.SitesDir) }
+
+func run(ctx context.Context, argv []string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func readConfs(dir string) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".conf") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return nil, err
+		}
+		out[e.Name()] = b
+	}
+	return out, nil
+}
+
+// syncDir makes dir's *.conf files equal to files, writing each atomically.
+func syncDir(dir string, files map[string][]byte) error {
+	for name, content := range files {
+		if strings.Contains(name, "/") || !strings.HasSuffix(name, ".conf") {
+			return fmt.Errorf("bad config file name %q", name)
+		}
+		tmp := filepath.Join(dir, "."+name+".tmp")
+		if err := os.WriteFile(tmp, content, 0o644); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
+			os.Remove(tmp)
+			return err
+		}
+	}
+	existing, err := readConfs(dir)
+	if err != nil {
+		return err
+	}
+	for name := range existing {
+		if _, keep := files[name]; !keep {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func writeDir(dir string, files map[string][]byte) error {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), content, 0o640); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *Applier) pruneBackups() {
+	keep := a.s.KeepBackups
+	if keep <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(a.s.BackupDir)
+	if err != nil {
+		return
+	}
+	var dirs []string
+	for _, e := range entries {
+		if e.IsDir() {
+			dirs = append(dirs, e.Name())
+		}
+	}
+	sort.Strings(dirs)
+	for len(dirs) > keep {
+		os.RemoveAll(filepath.Join(a.s.BackupDir, dirs[0]))
+		dirs = dirs[1:]
+	}
+}

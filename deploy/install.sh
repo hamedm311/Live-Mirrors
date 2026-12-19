@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# LiveMirror installer / upgrader. Idempotent: safe to run again for upgrades.
+#   sudo ./deploy/install.sh [path/to/livemirror-binary]
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC_BIN="${1:-$HERE/../bin/livemirror}"
+NGINX_GROUP="${NGINX_GROUP:-nginx}"
+SVC_USER=livemirror
+
+log()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33mWARN:\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
+
+[[ $EUID -eq 0 ]] || die "run as root (sudo)"
+[[ -x "$SRC_BIN" ]] || die "binary $SRC_BIN not found; run 'make build' first"
+command -v nginx >/dev/null || die "nginx is not installed"
+getent group "$NGINX_GROUP" >/dev/null || die "group $NGINX_GROUP not found (set NGINX_GROUP=...)"
+
+log "service user"
+if ! id "$SVC_USER" &>/dev/null; then
+    useradd --system --home-dir /var/lib/livemirror --no-create-home --shell /sbin/nologin "$SVC_USER"
+fi
+usermod -a -G "$NGINX_GROUP" "$SVC_USER"
+
+log "binary -> /usr/local/bin/livemirror"
+install -m 0755 "$SRC_BIN" /usr/local/bin/livemirror.new
+mv -f /usr/local/bin/livemirror.new /usr/local/bin/livemirror
+ln -sfn /usr/local/bin/livemirror /usr/bin/livemirror   # sudo's secure_path has no /usr/local/bin
+install -d -m 0755 /opt/livemirror
+install -m 0644 "$HERE/../README.md" /opt/livemirror/README.md 2>/dev/null || true
+
+log "directories"
+install -d -m 0750 -o root -g "$SVC_USER" /etc/livemirror
+install -d -m 0750 -o "$SVC_USER" -g "$SVC_USER" /var/lib/livemirror /var/lib/livemirror/nginx-backups
+install -d -m 0755 -o "$SVC_USER" -g "$SVC_USER" /etc/nginx/livemirror /etc/nginx/livemirror/sites
+install -d -m 0755 /var/www/livemirror-acme
+
+if [[ ! -f /etc/livemirror/config.json ]]; then
+    log "config -> /etc/livemirror/config.json"
+    install -m 0640 -o root -g "$SVC_USER" "$HERE/config.example.json" /etc/livemirror/config.json
+else
+    log "keeping existing /etc/livemirror/config.json"
+fi
+
+log "sudoers (nginx -t / reload only)"
+install -m 0440 "$HERE/sudoers.livemirror" /etc/sudoers.d/livemirror.tmp
+if visudo -cf /etc/sudoers.d/livemirror.tmp >/dev/null; then
+    mv -f /etc/sudoers.d/livemirror.tmp /etc/sudoers.d/livemirror
+else
+    rm -f /etc/sudoers.d/livemirror.tmp
+    die "sudoers file failed validation"
+fi
+
+log "systemd unit"
+install -m 0644 "$HERE/livemirror.service" /etc/systemd/system/livemirror.service
+sed -i "s/^SupplementaryGroups=.*/SupplementaryGroups=$NGINX_GROUP/" /etc/systemd/system/livemirror.service
+systemctl daemon-reload
+
+# The daemon must be up (notify socket) before nginx starts sending misses,
+# but the nginx include must exist before the daemon generates sites.
+log "nginx shared config -> /etc/nginx/conf.d/livemirror.conf"
+NGX_CONF=/etc/nginx/conf.d/livemirror.conf
+NGX_BACKUP=""
+if [[ -f $NGX_CONF ]]; then
+    NGX_BACKUP="$(mktemp)"
+    cp -p "$NGX_CONF" "$NGX_BACKUP"
+fi
+install -m 0644 "$HERE/nginx/livemirror.conf" "$NGX_CONF"
+if ! nginx -t 2>&1; then
+    if [[ -n $NGX_BACKUP ]]; then cp -p "$NGX_BACKUP" "$NGX_CONF"; else rm -f "$NGX_CONF"; fi
+    die "nginx -t failed with the LiveMirror include; previous state restored"
+fi
+[[ -n $NGX_BACKUP ]] && rm -f "$NGX_BACKUP"
+
+if command -v selinuxenabled >/dev/null && selinuxenabled; then
+    warn "SELinux is enforcing/permissive on this host:"
+    warn "  setsebool -P httpd_can_network_connect 1      (nginx -> origin)"
+    warn "  semanage fcontext -a -t httpd_sys_content_t '/mnt/<mirror>(/.*)?' && restorecon -R /mnt/<mirror>"
+    warn "  nginx must also be allowed to write to /run/livemirror/notify.sock (custom policy module)"
+fi
+
+log "starting livemirror"
+systemctl enable livemirror >/dev/null 2>&1
+systemctl restart livemirror
+sleep 1
+systemctl is-active --quiet livemirror || { journalctl -u livemirror -n 30 --no-pager; die "livemirror failed to start"; }
+
+log "reloading nginx"
+systemctl reload nginx
+
+log "done: $(/usr/local/bin/livemirror version)"
+echo
+echo "Next: add a mirror, e.g."
+echo "  sudo livemirror mirror add -id directadmin -domain directadmin.example.com \\"
+echo "       -origin https://files.directadmin.com -root /mnt/directadmin"
