@@ -1,0 +1,34 @@
+# Push a tag such as v1.0.0 to publish a release with ready-to-install
+# packages (linux amd64/arm64). install.sh and update.sh download them, so
+# servers need neither Go nor the Go module proxy.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: go vet ./... && go test ./...
+
+      - name: Package
+        run: scripts/package.sh "${GITHUB_REF_NAME}" amd64 arm64
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/*.tar.gz dist/SHA256SUMS \
+            --title "LiveMirror ${GITHUB_REF_NAME}" --generate-notes

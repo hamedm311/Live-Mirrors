@@ -67,18 +67,24 @@ http {
 ## ۲. نصب
 
 ```bash
-cd /opt/livemirror-src
-sudo ./deploy/install.sh bin/livemirror
+bash <(curl -fsSL https://raw.githubusercontent.com/hamedm311/Live-Mirrors/main/install.sh)
+```
+
+ابتدا با `--check` فقط پیش‌نیازها را بررسی کنید. نصب‌کننده آدرس پنل را می‌پرسد (IP و پورت، یا دامنه)، بسته‌های لازم را نصب می‌کند و در پایان اطلاعات ورود مدیر را چاپ می‌کند. جزئیات و گزینه‌ها در README آمده است. سپس:
+
+```bash
 sudo livemirror doctor
 ```
 
-اسکریپت نصب این کارها را انجام می‌دهد و اجرای دوباره‌ی آن برای ارتقا هم امن است:
+در انتقال از dev (بخش ۴)، تا وقتی DNS هنوز به dev اشاره می‌کند، حالت IP را انتخاب کنید (`--ip <IP-prod> --port 8686`). دامنه‌ی پنل همراه با دیتابیس dev منتقل می‌شود.
+
+نصب‌کننده (از طریق `deploy/install.sh`) این کارها را هم انجام می‌دهد:
 
 - یوزر `livemirror`، باینری، دو helper ریشه (`livemirror-cert` و `livemirror-selinux`) و sudoers محدود را نصب می‌کند.
 - **`livemirror.socket`** را نصب می‌کند. سوکت اعلان nginx → daemon در اختیار systemd است، پس با ری‌استارت یا ارتقای daemon از بین نمی‌رود و اعلان‌هایی که در این فاصله برسند در صف می‌مانند و از دست نمی‌روند.
 - `/etc/sysctl.d/90-livemirror.conf` را نصب می‌کند (`net.unix.max_dgram_qlen = 8192`). جزئیات در بخش ۶ آمده است.
 - اگر SELinux فعال باشد، `deploy/selinux/setup.sh` را اجرا می‌کند (بخش ۳).
-- در نصب اول، یک رمز تصادفی برای مدیر پنل می‌سازد و آن را در `/root/livemirror-panel-credentials.txt` ذخیره می‌کند. اگر بعداً دیتابیس dev را بازگردانی کنید، حساب و رمز dev جایگزین آن می‌شود.
+- در نصب اول، یک رمز تصادفی برای مدیر پنل می‌سازد. اگر بعداً دیتابیس dev را بازگردانی کنید، حساب و رمز dev جایگزین آن می‌شود.
 
 ---
 
@@ -139,8 +145,8 @@ sudo cp /etc/livemirror/config.json /root/livemirror-config.json
 sudo tar -C / -xzpf /root/letsencrypt.tgz
 sudo systemctl enable --now certbot-renew.timer
 
-# ۲) کانفیگ: آن را با deploy/config.example.json نسخه‌ی جدید مقایسه کنید و
-#    فقط مقادیری را که روی dev عوض کرده بودید منتقل کنید.
+# ۲) کانفیگ را install.sh ساخته است. فقط مقادیری را که روی dev عوض کرده بودید
+#    (با /root/livemirror-config.json مقایسه کنید) منتقل کنید و بعد: livemirror config check
 sudoedit /etc/livemirror/config.json
 
 # ۳) پوشه‌های میرور (همان مسیرهایی که روی dev بودند)
@@ -198,7 +204,7 @@ sudo livemirror doctor                                            # حالا «r
 |---|---|
 | بررسی کامل سلامت | `sudo livemirror doctor` |
 | وضعیت مبدأها و گواهی‌ها | `sudo livemirror health` |
-| ارتقا | `make build && sudo ./deploy/install.sh bin/livemirror` (بدون از دست رفتن اعلان‌ها) |
+| به‌روزرسانی | `sudo livemirror-update` (پشتیبان، نصب، بررسی سلامت و برگشت خودکار در صورت خطا) |
 | توقف کامل برای تعمیرات | `sudo systemctl stop livemirror.socket livemirror` |
 | شروع دوباره | `sudo systemctl start livemirror.socket livemirror` |
 | پشتیبان دستی / فهرست | `sudo livemirror backup` / `sudo livemirror backup list` |

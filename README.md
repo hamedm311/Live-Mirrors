@@ -159,17 +159,75 @@
 
 ## نصب و ارتقا
 
+### نصب روی سرور جدید (یک دستور)
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/hamedm311/Live-Mirrors/main/install.sh)
+```
+
+با کاربر root اجرا کنید (یا ابتدا `sudo -i`). سیستم‌عامل‌های پشتیبانی‌شده: AlmaLinux، Rocky، RHEL، CentOS Stream و Oracle Linux نسخه‌ی ۸ به بالا، روی x86_64 یا aarch64.
+
+نصب‌کننده این مراحل را انجام می‌دهد:
+1. **بررسی پیش‌نیازها:** سیستم‌عامل، معماری، systemd، حافظه و دیسک، دسترسی به GitHub، آزاد بودن پورت‌های 80 و 443، سالم بودن کانفیگ فعلی nginx، SELinux، همگامی ساعت و فایروال. اگر شرطی برقرار نباشد، دلیلش را می‌گوید و هیچ تغییری نمی‌دهد.
+2. **پرسیدن آدرس پنل:**
+   - IP و پورت: `https://IP:PORT/` با گواهی self-signed.
+   - دامنه: `https://DOMAIN/` با گواهی رایگان Let's Encrypt. بررسی می‌کند که دامنه به همین سرور اشاره کند و یک ایمیل اختیاری برای Let's Encrypt می‌گیرد.
+3. **نصب بسته‌ها:** nginx (اگر نصب نباشد، همراه با تنظیم `worker_connections`)، certbot از EPEL و ابزارهای SELinux در صورت نیاز.
+4. **دریافت آخرین نسخه** از Releases گیت‌هاب و بررسی checksum آن. نیازی به Go نیست. اگر هنوز release منتشر نشده باشد، از سورس build می‌کند.
+5. **نصب و راه‌اندازی:** سرویس، باز کردن پورت‌ها در firewalld و گرفتن گواهی دامنه‌ی پنل.
+6. **بررسی نهایی و چاپ اطلاعات:** `livemirror doctor` را اجرا می‌کند و در پایان آدرس پنل، نام کاربری و رمز مدیر را چاپ می‌کند.
+
+گزینه‌ها برای نصب بدون سؤال یا حالت‌های خاص:
+
+```bash
+bash install.sh --check                                   # فقط بررسی پیش‌نیازها، بدون هیچ تغییری
+bash install.sh --domain panel.example.com --email me@example.com --yes
+bash install.sh --ip 1.2.3.4 --port 8686 --yes
+bash install.sh --package livemirror_v1.0.0_linux_amd64.tar.gz   # سرور بدون دسترسی به GitHub
+bash install.sh --version v1.0.0                          # یک نسخه‌ی مشخص
+```
+
+در حالت دامنه، پنل روی IP:port در دسترس عموم نیست و فقط روی `127.0.0.1:8686` گوش می‌دهد. اگر گرفتن گواهی ناموفق باشد، از طریق تونل SSH به آن وصل شوید (`ssh -L 8686:127.0.0.1:8686 root@SERVER`).
+
+### به‌روزرسانی
+
+```bash
+sudo livemirror-update            # آخرین نسخه
+sudo livemirror-update --check    # فقط بررسی وجود نسخه‌ی جدید (کد خروج 10 یعنی نسخه‌ی جدید هست)
+sudo livemirror-update --version v1.2.0   # نسخه‌ی مشخص، از جمله برگشت به نسخه‌ی قبلی
+sudo livemirror-update --package FILE     # سرور بدون دسترسی به GitHub
+```
+
+اسکریپت به‌روزرسانی این مراحل را انجام می‌دهد:
+1. نسخه‌ی جدید را دانلود می‌کند و checksum آن را بررسی می‌کند.
+2. سازگاری کانفیگ فعلی را با نسخه‌ی جدید بررسی می‌کند.
+3. از دیتابیس پشتیبان می‌گیرد و نسخه‌ی فعلی را کنار می‌گذارد.
+4. نسخه‌ی جدید را نصب می‌کند و سلامتش را بررسی می‌کند.
+5. اگر نسخه‌ی جدید بالا نیاید، **خودکار** باینری، فایل‌های سیستمی و دیتابیس قبلی را برمی‌گرداند.
+
+۳ نسخه‌ی آخر در `/opt/livemirror/releases/` نگه داشته می‌شوند. همین اسکریپت به‌صورت `update.sh` در ریشه‌ی مخزن هم هست.
+
+### انتشار نسخه‌ی جدید (برای توسعه‌دهنده)
+
+```bash
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+GitHub Actions (`.github/workflows/release.yml`) تست‌ها را اجرا می‌کند و بسته‌های linux amd64/arm64 را همراه با `SHA256SUMS` در Releases منتشر می‌کند. سرورها با `livemirror-update` آن را دریافت می‌کنند. برای ساخت دستی بسته: `scripts/package.sh v1.0.0 amd64`.
+
+### نصب دستی از سورس (توسعه)
+
 ```bash
 make build          # نیاز به Go 1.27+
 sudo ./deploy/install.sh bin/livemirror
 ```
 
-اسکریپت نصب idempotent است و برای ارتقا هم کافی است دوباره اجرا شود. این کارها را انجام می‌دهد:
+`deploy/install.sh` نصب‌کننده‌ی سطح پایین است و `install.sh` و `update.sh` هم از آن استفاده می‌کنند. اجرای دوباره‌اش امن است. این کارها را انجام می‌دهد:
 
 - یوزر سیستمی `livemirror` را می‌سازد و عضو گروه `nginx` می‌کند.
-- باینری را در `/usr/local/bin/livemirror` نصب می‌کند.
-- فایل‌های `/etc/livemirror/config.json`، `/etc/sudoers.d/livemirror` (فقط `nginx -t`، `systemctl reload nginx` و helper گواهی)، `/etc/nginx/conf.d/livemirror.conf` و سرویس systemd `livemirror` را نصب می‌کند.
-- در نصب اول یک رمز تصادفی برای مدیر پنل (`admin`) می‌سازد، آن را چاپ می‌کند و در `/root/livemirror-panel-credentials.txt` هم ذخیره می‌کند. بعد از اولین ورود، رمز را عوض کنید و این فایل را پاک کنید.
+- باینری را در `/usr/local/bin/livemirror` و `livemirror-update` را در `/usr/local/sbin/` نصب می‌کند.
+- فایل‌های `/etc/livemirror/config.json`، `/etc/sudoers.d/livemirror` (فقط `nginx -t`، `systemctl reload nginx` و helperها)، `/etc/nginx/conf.d/livemirror.conf` و سرویس systemd `livemirror` را نصب می‌کند.
+- در نصب اول یک رمز تصادفی برای مدیر پنل (`admin`) می‌سازد و آن را در `/root/livemirror-panel-credentials.txt` هم ذخیره می‌کند. بعد از اولین ورود، رمز را عوض کنید و این فایل را پاک کنید.
 
 ### پنل از خط فرمان
 
@@ -281,6 +339,8 @@ sudo livemirror mirror set directadmin -tls-cert ... -tls-key ...
 | `/etc/sysctl.d/90-livemirror.conf` | صف سوکت datagram (`net.unix.max_dgram_qlen`) |
 | `/var/lib/livemirror/db-backups/` | پشتیبان‌های دیتابیس (`livemirror-<UTC>.db`) |
 | `/usr/local/libexec/livemirror/livemirror-selinux` | helper برچسب SELinux پوشه‌ی میرورها |
+| `/opt/livemirror/releases/<نسخه>` و `current` | نسخه‌های نصب‌شده (۳ نسخه‌ی آخر) |
+| `/etc/livemirror/install.env` | منبع و نسخه‌ی نصب (برای `livemirror-update`) |
 | `/run/livemirror/admin.sock` | API مدیریتی برای CLI (فقط root و livemirror) |
 | `/run/livemirror/panel.sock` | پنل برای nginx (دامنه‌ی پنل؛ گروه nginx، ‎0660) |
 | `/etc/nginx/livemirror/sites/_panel.conf` | server block دامنه‌ی پنل (تولیدشده) |

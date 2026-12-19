@@ -93,6 +93,7 @@ Operations:
   doctor                        check the whole installation (run as root)
   backup [list]                 write a database backup now / list backups
   restore [-yes] FILE           replace the database with a backup (root; restarts livemirror)
+  config check                  validate the config file (-config FILE) without the daemon
 
 Other:
   version
@@ -125,6 +126,12 @@ func main() {
 		err = cmdRestore(g, args[1:])
 	case "version":
 		fmt.Println(version)
+	case "config":
+		if len(args) != 2 || args[1] != "check" {
+			err = errors.New("usage: livemirror [-config FILE] config check")
+		} else if _, err = config.Load(g.configPath); err == nil {
+			fmt.Printf("%s is valid\n", g.configPath)
+		}
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:

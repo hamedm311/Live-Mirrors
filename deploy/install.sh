@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# LiveMirror installer / upgrader. Idempotent: safe to run again for upgrades.
+# LiveMirror low-level installer / upgrader. Idempotent: safe to run again.
 #   sudo ./deploy/install.sh [path/to/livemirror-binary]
+# For a new server use ../install.sh (checks prerequisites, asks for the
+# panel address, prints the admin login); for upgrades use update.sh.
+# Environment (set by install.sh / update.sh):
+#   LIVEMIRROR_CONFIG_SRC  config to install when none exists yet
+#   LIVEMIRROR_BOOTSTRAP=1 skip the closing summary (the caller prints its own)
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,6 +35,11 @@ ln -sfn /usr/local/bin/livemirror /usr/bin/livemirror   # sudo's secure_path has
 install -d -m 0755 /opt/livemirror
 install -m 0644 "$HERE/../README.md" /opt/livemirror/README.md 2>/dev/null || true
 install -m 0644 "$HERE/../docs/PRODUCTION.md" /opt/livemirror/PRODUCTION.md 2>/dev/null || true
+if [[ -f "$HERE/../update.sh" ]]; then
+    log "updater -> /usr/local/sbin/livemirror-update"
+    install -m 0755 "$HERE/../update.sh" /usr/local/sbin/livemirror-update
+    ln -sfn /usr/local/sbin/livemirror-update /usr/sbin/livemirror-update
+fi
 
 log "helpers -> /usr/local/libexec/livemirror/ (livemirror-cert, livemirror-selinux)"
 install -d -m 0755 /usr/local/libexec/livemirror
@@ -46,7 +56,7 @@ install -d -m 0755 /var/www/livemirror-acme
 
 if [[ ! -f /etc/livemirror/config.json ]]; then
     log "config -> /etc/livemirror/config.json"
-    install -m 0640 -o root -g "$SVC_USER" "$HERE/config.example.json" /etc/livemirror/config.json
+    install -m 0640 -o root -g "$SVC_USER" "${LIVEMIRROR_CONFIG_SRC:-$HERE/config.example.json}" /etc/livemirror/config.json
 else
     log "keeping existing /etc/livemirror/config.json"
 fi
@@ -122,6 +132,7 @@ if /usr/local/bin/livemirror -json panel status 2>/dev/null | grep -q '"configur
 fi
 
 log "done: $(/usr/local/bin/livemirror version)"
+[[ ${LIVEMIRROR_BOOTSTRAP:-} == 1 ]] && exit 0
 echo
 /usr/local/bin/livemirror panel status || true
 if [[ -n $PANEL_PW ]]; then
