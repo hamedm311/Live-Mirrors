@@ -248,8 +248,12 @@ check_source_of_software() {
     local go_ok=0 code before=${#ERRORS[@]}
     for g in "$(command -v go 2>/dev/null)" /usr/local/go/bin/go "$BASE/go/bin/go"; do [[ -x $g ]] && go_ok=1; done
     if ((go_ok == 0)); then
-        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "${GO_DOWNLOAD_BASE:-https://go.dev/dl}/?mode=json" || true)
-        if [[ $code != 200 ]]; then
+        # Probe the archive itself: go.dev may answer while dl.google.com,
+        # where the download is redirected, refuses this server.
+        local need
+        need=$(curl -fsSL --max-time 15 "https://raw.githubusercontent.com/$REPO/$BRANCH/go.mod" 2>/dev/null | sed -n 's/^go \([0-9.]*\)$/\1/p' || true)
+        code=$(curl -sIL -o /dev/null -w '%{http_code}' --max-time 20 "${GO_DOWNLOAD_BASE:-https://go.dev/dl}/go${need:-1}.linux-${ARCH:-amd64}.tar.gz" || true)
+        if [[ -z $need || $code != 200 ]]; then
             bad "Go can not be downloaded from this server (${GO_DOWNLOAD_BASE:-go.dev} answered ${code:-nothing}; Google blocks some countries)"
         fi
     fi
