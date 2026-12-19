@@ -264,6 +264,7 @@ func cmdDoctor(g globals, c *client.Client, args []string) error {
 		d.checkPipeline()
 		d.checkAlertsBackups()
 		d.checkPanel()
+		d.checkPanelDomain()
 	}
 	d.checkSELinux()
 	d.checkTime()
@@ -679,6 +680,76 @@ func (d *doctor) checkPanel() {
 		d.warn("panel", "change the password in the panel, then rm /root/livemirror-panel-credentials.txt",
 			"the initial password file still exists")
 	}
+}
+
+func (d *doctor) checkPanelDomain() {
+	var st struct {
+		Domain string `json:"domain"`
+		URL    string `json:"url"`
+		Cert   *struct {
+			DaysLeft *int   `json:"days_left"`
+			Error    string `json:"error"`
+		} `json:"certificate"`
+	}
+	if err := d.c.Do(ctx(), http.MethodGet, "/api/v1/panel/domain", nil, &st, nil); err != nil {
+		return
+	}
+	area := "panel domain"
+	if st.Domain == "" {
+		d.info(area, "not set: the panel is only reachable on IP:port (livemirror panel domain DOMAIN)")
+		return
+	}
+	if st.Cert == nil {
+		d.fail(area, "livemirror panel domain "+st.Domain, "%s has no certificate yet: the panel is not served on it", st.Domain)
+		return
+	}
+	switch {
+	case st.Cert.Error != "" || st.Cert.DaysLeft == nil:
+		d.warn(area, "livemirror panel domain", "can not read the certificate of %s: %s", st.Domain, st.Cert.Error)
+	case *st.Cert.DaysLeft < 7:
+		d.fail(area, "livemirror panel domain "+st.Domain, "certificate of %s expires in %d days", st.Domain, *st.Cert.DaysLeft)
+	case *st.Cert.DaysLeft < 21:
+		d.warn(area, "check certbot renewal: certbot renew --dry-run", "certificate of %s expires in %d days", st.Domain, *st.Cert.DaysLeft)
+	default:
+		d.ok(area, "%s: certificate valid for %d days", st.Domain, *st.Cert.DaysLeft)
+	}
+	sock := d.cfg.Panel.ProxySocket
+	if fi, err := os.Stat(sock); err != nil {
+		d.fail(area, "journalctl -u livemirror | grep 'panel proxy'", "proxy socket %s missing: %v", sock, err)
+		return
+	} else if fi.Mode().Perm()&0o007 != 0 {
+		d.fail(area, "restart livemirror", "proxy socket %s is accessible to everyone (mode %04o)", sock, fi.Mode().Perm())
+	}
+	// End to end: through nginx on this host, with the public certificate.
+	port := "443"
+	if len(d.cfg.Nginx.ListenHTTPS) > 0 {
+		port = strings.TrimPrefix(d.cfg.Nginx.ListenHTTPS[0], "*:")
+		if _, p, err := net.SplitHostPort(port); err == nil {
+			port = p
+		}
+	}
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	hc := &http.Client{Timeout: 10 * time.Second,
+		Transport: &http.Transport{DialContext: func(c context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(c, network, net.JoinHostPort("127.0.0.1", port))
+		}},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := hc.Get("https://" + st.Domain + "/")
+	if err != nil {
+		d.fail(area, "nginx -t; tail /var/log/nginx/livemirror-panel.error.log", "https://%s/ through nginx: %v", st.Domain, err)
+		return
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte("LiveMirror")) {
+		hint := "tail /var/log/nginx/livemirror-panel.error.log"
+		if selinuxEnabled() {
+			hint += "; SELinux: ausearch -m avc -ts recent -c nginx"
+		}
+		d.fail(area, hint, "https://%s/ answered %d instead of the panel", st.Domain, resp.StatusCode)
+		return
+	}
+	d.ok(area, "%s serves the panel (trusted certificate, through nginx)", st.URL)
 }
 
 func (d *doctor) checkSELinux() {

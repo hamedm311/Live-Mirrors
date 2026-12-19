@@ -98,6 +98,7 @@ func cmdServe(g globals, args []string) error {
 		ListenHTTP:   cfg.Nginx.ListenHTTP,
 		ListenHTTPS:  cfg.Nginx.ListenHTTPS,
 		NotifySocket: cfg.NotifySocket,
+		PanelSocket:  cfg.Panel.ProxySocket,
 	}
 	applier := nginxconf.NewApplier(ngx)
 
@@ -125,7 +126,9 @@ func cmdServe(g globals, args []string) error {
 	// Bring nginx in line with the database (no-op when already identical).
 	if mirrors, err := st.ListMirrors(ctx); err != nil {
 		log.Error("list mirrors", "err", err)
-	} else if files, err := nginxconf.RenderAll(ngx, mirrors); err != nil {
+	} else if site, err := st.PanelSite(ctx); err != nil {
+		log.Error("read panel domain", "err", err)
+	} else if files, err := nginxconf.RenderAll(ngx, mirrors, site); err != nil {
 		log.Error("render nginx config", "err", err)
 	} else if res, err := applier.Apply(ctx, files, false); err != nil {
 		log.Error("startup nginx sync failed", "err", err)
@@ -196,8 +199,11 @@ func cmdServe(g globals, args []string) error {
 		}
 	}()
 
-	if urls := pnl.URLs(); cfg.Panel.Listen != "" && len(urls) > 0 {
-		eng.PanelURL = urls[0]
+	eng.PanelURL = func() string {
+		if urls := pnl.URLs(); len(urls) > 0 {
+			return urls[0]
+		}
+		return ""
 	}
 	go eng.Run(ctx)
 	go mon.Run(ctx)
@@ -227,6 +233,13 @@ func cmdServe(g globals, args []string) error {
 		go func() {
 			if err := pnl.ListenAndServe(ctx); err != nil {
 				log.Error("web panel stopped", "err", err)
+			}
+		}()
+	}
+	if cfg.Panel.ProxySocket != "" {
+		go func() {
+			if err := pnl.ServeProxy(ctx, cfg.Panel.ProxySocket, cfg.NotifySocketGroup); err != nil {
+				log.Error("panel proxy socket stopped: the panel domain is unavailable", "err", err)
 			}
 		}()
 	}

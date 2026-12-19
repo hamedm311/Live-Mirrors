@@ -75,6 +75,7 @@ Web panel:
   panel passwd [-user NAME] [-stdin]   set the admin username/password
   panel totp-disable            turn off two-factor login (lost phone)
   panel logout-all              sign out every panel session
+  panel domain [DOMAIN [-force] | -remove]   serve the panel on https://DOMAIN/ (Let's Encrypt)
 
 Monitoring and alerts:
   health [check]                origin probes and certificate expiry (check = run now)

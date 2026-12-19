@@ -83,6 +83,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/traffic", s.traffic)
 	mux.HandleFunc("GET /api/v1/mirrors/{id}/certificate", s.certificateInfo)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/certificate", s.issueCertificate)
+	mux.HandleFunc("GET /api/v1/panel/domain", s.getPanelDomain)
+	mux.HandleFunc("PUT /api/v1/panel/domain", s.setPanelDomain)
+	mux.HandleFunc("DELETE /api/v1/panel/domain", s.deletePanelDomain)
 	if s.Alerts != nil {
 		mux.HandleFunc("GET /api/v1/alerts", s.listAlerts)
 		mux.HandleFunc("GET /api/v1/alerts/config", s.alertConfig)
@@ -296,7 +299,7 @@ func (s *Server) createMirror(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	if err := checkConflicts(m, all, ""); err != nil {
+	if err := s.checkConflicts(ctx, m, all, ""); err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}
@@ -354,7 +357,7 @@ func (s *Server) patchMirror(ctx context.Context, id string, in MirrorInput) (*m
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
-	if err := checkConflicts(m, all, m.ID); err != nil {
+	if err := s.checkConflicts(ctx, m, all, m.ID); err != nil {
 		return nil, http.StatusConflict, err
 	}
 	if m.Root != oldRoot {
@@ -421,8 +424,17 @@ func (s *Server) deleteMirror(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, mutationResult{Nginx: res})
 }
 
+// renderAll renders the mirrors plus the panel domain stored in the database.
+func (s *Server) renderAll(ctx context.Context, mirrors []model.Mirror) (map[string][]byte, error) {
+	p, err := s.Store.PanelSite(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return nginxconf.RenderAll(s.Nginx, mirrors, p)
+}
+
 func (s *Server) applyMirrors(ctx context.Context, mirrors []model.Mirror) (*nginxconf.ApplyResult, error) {
-	files, err := nginxconf.RenderAll(s.Nginx, mirrors)
+	files, err := s.renderAll(ctx, mirrors)
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +452,11 @@ func (s *Server) resync(ctx context.Context) {
 	}
 }
 
-func checkConflicts(m model.Mirror, all []model.Mirror, selfID string) error {
+func (s *Server) checkConflicts(ctx context.Context, m model.Mirror, all []model.Mirror, selfID string) error {
+	if p, err := s.Store.PanelSite(ctx); err == nil && p.Domain != "" && m.Enabled &&
+		nginxconf.DomainOwner([]model.Mirror{m}, p.Domain) != "" {
+		return fmt.Errorf("domain %s is the admin panel's domain (livemirror panel domain)", p.Domain)
+	}
 	for _, o := range all {
 		if o.ID == selfID {
 			continue
@@ -516,7 +532,7 @@ func (s *Server) applyNginx(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	files, err := nginxconf.RenderAll(s.Nginx, all)
+	files, err := s.renderAll(r.Context(), all)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return

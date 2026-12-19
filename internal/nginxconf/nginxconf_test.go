@@ -62,7 +62,7 @@ func TestApplyAndRollback(t *testing.T) {
 	ctx := context.Background()
 	s := settings(t, []string{"true"})
 	a := NewApplier(s)
-	files, _ := RenderAll(s, []model.Mirror{mirror()})
+	files, _ := RenderAll(s, []model.Mirror{mirror()}, model.PanelSite{})
 	res, err := a.Apply(ctx, files, false)
 	if err != nil || !res.Changed {
 		t.Fatal(res, err)
@@ -76,7 +76,7 @@ func TestApplyAndRollback(t *testing.T) {
 	bad.SitesDir, bad.BackupDir = s.SitesDir, s.BackupDir
 	m2 := mirror()
 	m2.ID, m2.Domains, m2.Root = "other", []string{"other.example.com"}, "/mnt/other"
-	files2, _ := RenderAll(bad, []model.Mirror{mirror(), m2})
+	files2, _ := RenderAll(bad, []model.Mirror{mirror(), m2}, model.PanelSite{})
 	_, err = NewApplier(bad).Apply(ctx, files2, false)
 	var ae *ApplyError
 	if !errors.As(err, &ae) || ae.Stage != "test" || !strings.Contains(ae.Output, "broken") {

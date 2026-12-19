@@ -32,10 +32,12 @@ type delivery struct {
 type ChannelStats struct{ OK, Failed int64 }
 
 type Engine struct {
-	st       *store.Store
-	log      *slog.Logger
-	host     string
-	PanelURL string
+	st   *store.Store
+	log  *slog.Logger
+	host string
+	// PanelURL returns the link put in notifications ("" for none). It is
+	// called for every message, so the panel domain is picked up live.
+	PanelURL func() string
 
 	mu        sync.Mutex
 	cfg       Config
@@ -261,7 +263,7 @@ func (e *Engine) notify(ctx context.Context, a *store.Alert, kind string, now ti
 	}
 	msg := Message{Kind: kind, AlertID: a.ID, Rule: a.Rule, Subject: a.Subject, Severity: Severity(a.Severity),
 		Title: a.Title, Text: a.Message, StartedAt: a.StartedAt, ResolvedAt: a.ResolvedAt, Host: e.host,
-		PanelURL: e.PanelURL, Time: now}
+		PanelURL: e.panelURL(), Time: now}
 	n := 0
 	for _, ch := range cfg.Channels {
 		if !ch.Enabled || Severity(a.Severity).rank() < ch.MinSeverity.rank() {
@@ -299,7 +301,7 @@ func (e *Engine) Test(ctx context.Context, ch Channel) error {
 	now := time.Now()
 	msg := Message{Kind: "test", Rule: "test", Severity: Info, Title: "پیام آزمایشی LiveMirror",
 		Text: "این کانال درست تنظیم شده است و هشدارها از این مسیر ارسال می‌شوند.", Host: e.host,
-		PanelURL: e.PanelURL, Time: now, StartedAt: now}
+		PanelURL: e.panelURL(), Time: now, StartedAt: now}
 	err = e.send(ctx, ch, msg)
 	e.record(ctx, ch, msg, 1, err)
 	return err
@@ -387,4 +389,11 @@ func (e *Engine) deliver(ctx context.Context, d delivery) {
 			"kind", d.msg.Kind)
 	}
 	e.record(ctx, d.ch, d.msg, attempt, err)
+}
+
+func (e *Engine) panelURL() string {
+	if e.PanelURL == nil {
+		return ""
+	}
+	return e.PanelURL()
 }

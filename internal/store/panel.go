@@ -3,8 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
+
+	"livemirror/internal/model"
 )
 
 func (s *Store) GetSetting(ctx context.Context, key string) (string, bool, error) {
@@ -174,4 +178,31 @@ func (s *Store) JobCounts(ctx context.Context) (map[string]int, error) {
 		out[st] = n
 	}
 	return out, rows.Err()
+}
+
+const keyPanelSite = "panel.site"
+
+// PanelSite returns the panel's public domain (zero value when unset).
+func (s *Store) PanelSite(ctx context.Context) (model.PanelSite, error) {
+	var p model.PanelSite
+	v, ok, err := s.GetSetting(ctx, keyPanelSite)
+	if err != nil || !ok {
+		return p, err
+	}
+	if err := json.Unmarshal([]byte(v), &p); err != nil {
+		return model.PanelSite{}, fmt.Errorf("panel site setting: %w", err)
+	}
+	return p, nil
+}
+
+// SetPanelSite stores the panel's public domain; an empty domain removes it.
+func (s *Store) SetPanelSite(ctx context.Context, p model.PanelSite) error {
+	if err := p.Normalize(); err != nil {
+		return err
+	}
+	if p.Domain == "" {
+		return s.DeleteSetting(ctx, keyPanelSite)
+	}
+	b, _ := json.Marshal(p)
+	return s.SetSetting(ctx, keyPanelSite, string(b))
 }

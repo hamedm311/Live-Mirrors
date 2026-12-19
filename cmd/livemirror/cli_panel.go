@@ -89,8 +89,80 @@ func cmdPanel(g globals, c *client.Client, args []string) error {
 		}
 		fmt.Printf("%d sessions signed out\n", res.Revoked)
 		return nil
+
+	case "domain":
+		return cmdPanelDomain(g, c, args[1:])
 	}
-	return fmt.Errorf("unknown panel command %q (status, passwd, totp-disable, logout-all)", args[0])
+	return fmt.Errorf("unknown panel command %q (status, passwd, totp-disable, logout-all, domain)", args[0])
+}
+
+// cmdPanelDomain shows, sets (with a Let's Encrypt certificate) or removes
+// the domain nginx serves the panel on.
+func cmdPanelDomain(g globals, c *client.Client, args []string) error {
+	fs := flag.NewFlagSet("panel domain", flag.ContinueOnError)
+	remove := fs.Bool("remove", false, "stop serving the panel on its domain (IP:port keeps working)")
+	force := fs.Bool("force", false, "skip the check that the domain resolves to this server")
+	// Accept the domain before or after the flags.
+	var domain string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		domain, args = args[0], args[1:]
+	}
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if domain == "" && fs.NArg() > 0 {
+		domain = fs.Arg(0)
+	}
+	var res map[string]any
+	switch {
+	case *remove:
+		if err := c.Do(ctx(), http.MethodDelete, "/api/v1/panel/domain", nil, &res, nil); err != nil {
+			return err
+		}
+		if g.json {
+			printJSON(os.Stdout, res)
+			return nil
+		}
+		fmt.Printf("panel domain %v removed; the panel stays reachable on its IP:port address\n", res["removed"])
+		return nil
+	case domain != "":
+		fmt.Printf("serving the panel on %s: nginx server block + Let's Encrypt certificate (this can take a minute)...\n", domain)
+		if err := c.Do(ctx(), http.MethodPut, "/api/v1/panel/domain", map[string]any{"domain": domain, "force": *force}, &res, nil); err != nil {
+			return err
+		}
+		if g.json {
+			printJSON(os.Stdout, res)
+			return nil
+		}
+		fmt.Printf("panel URL: %v\n", res["url"])
+		if cert, ok := res["certificate"].(map[string]any); ok {
+			fmt.Printf("certificate: %v (%v days left, renewed automatically by certbot)\n", cert["cert"], cert["days_left"])
+		}
+		return nil
+	}
+	if err := c.Do(ctx(), http.MethodGet, "/api/v1/panel/domain", nil, &res, nil); err != nil {
+		return err
+	}
+	if g.json {
+		printJSON(os.Stdout, res)
+		return nil
+	}
+	if res["domain"] == "" || res["domain"] == nil {
+		fmt.Println("no panel domain; set one with: livemirror panel domain DOMAIN")
+		return nil
+	}
+	fmt.Printf("domain:      %v\nurl:         %v\n", res["domain"], res["url"])
+	if cert, ok := res["certificate"].(map[string]any); ok {
+		if e, ok := cert["error"]; ok {
+			fmt.Printf("certificate: %v (%v)\n", cert["cert"], e)
+		} else {
+			notAfter, _ := time.Parse(time.RFC3339, fmt.Sprint(cert["not_after"]))
+			fmt.Printf("certificate: %v\nexpires:     %s (%v days)\n", cert["cert"], notAfter.Local().Format("2006-01-02"), cert["days_left"])
+		}
+	} else {
+		fmt.Println("certificate: none (run the command again with the domain to issue it)")
+	}
+	return nil
 }
 
 func readPassword(fromStdin bool) (string, error) {

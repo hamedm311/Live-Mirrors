@@ -104,6 +104,10 @@ type PanelConfig struct {
 	// SessionTTL is the absolute session lifetime, IdleTimeout the inactivity limit.
 	SessionTTL  Duration `json:"session_ttl"`
 	IdleTimeout Duration `json:"idle_timeout"`
+	// ProxySocket is where nginx reaches the panel for the panel domain
+	// (livemirror panel domain). Only notify_socket_group may connect.
+	// "" disables the panel domain.
+	ProxySocket string `json:"proxy_socket"`
 }
 
 type CertsConfig struct {
@@ -202,6 +206,7 @@ func Default() Config {
 			TLS:         "self-signed",
 			SessionTTL:  Duration{7 * 24 * time.Hour},
 			IdleTimeout: Duration{12 * time.Hour},
+			ProxySocket: "/run/livemirror/panel.sock",
 		},
 		Certs: CertsConfig{
 			Helper: []string{"sudo", "-n", "/usr/local/libexec/livemirror/livemirror-cert"},
@@ -244,6 +249,12 @@ func (c Config) Validate() error {
 	abs("nginx.acme_root", c.Nginx.AcmeRoot)
 	abs("nginx.trusted_ca", c.Nginx.TrustedCA)
 	abs("backup.dir", c.Backup.Dir)
+	if c.Panel.ProxySocket != "" {
+		abs("panel.proxy_socket", c.Panel.ProxySocket)
+		if c.NotifySocketGroup == "" {
+			errs = append(errs, errors.New("panel.proxy_socket needs notify_socket_group (the nginx group)"))
+		}
+	}
 	if c.Backup.Keep < 1 || c.Backup.Keep > 1000 {
 		errs = append(errs, errors.New("backup.keep must be between 1 and 1000"))
 	}

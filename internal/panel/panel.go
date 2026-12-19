@@ -83,6 +83,7 @@ type Server struct {
 	lastTOTP atomic.Uint64 // last accepted TOTP step (replay protection)
 	secure   bool
 	certFile string
+	hkOnce   sync.Once
 }
 
 func New(cfg Config, st *store.Store, apiSrv *api.Server, q *queue.Manager, ring *logring.Ring,
@@ -131,7 +132,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		defer cancel()
 		_ = hs.Shutdown(sctx)
 	}()
-	go s.housekeeping(ctx)
+	s.startHousekeeping(ctx)
 
 	switch s.cfg.TLS {
 	case "off":
@@ -155,11 +156,16 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	return err
 }
 
-// URLs lists the addresses the panel can be reached at.
+// URLs lists the addresses the panel can be reached at, the panel domain
+// (when it has a certificate) first.
 func (s *Server) URLs() []string {
+	var out []string
+	if u := s.site().URL(); u != "" {
+		out = append(out, u)
+	}
 	host, port, err := net.SplitHostPort(s.cfg.Listen)
 	if err != nil {
-		return nil
+		return out
 	}
 	scheme := "https"
 	if s.cfg.TLS == "off" {
@@ -175,11 +181,14 @@ func (s *Server) URLs() []string {
 	} else {
 		hosts = []string{host}
 	}
-	var out []string
 	for _, h := range hosts {
 		out = append(out, scheme+"://"+net.JoinHostPort(h, port)+"/")
 	}
 	return out
+}
+
+func (s *Server) startHousekeeping(ctx context.Context) {
+	s.hkOnce.Do(func() { go s.housekeeping(ctx) })
 }
 
 func (s *Server) housekeeping(ctx context.Context) {
@@ -903,7 +912,8 @@ func (s *Server) RegisterAdmin(mux *http.ServeMux) {
 		user, hash, totp, _ := s.credentials(r.Context())
 		sessions, _ := s.st.ListSessions(r.Context())
 		writeJSON(w, http.StatusOK, map[string]any{"configured": hash != "", "user": user, "totp_enabled": totp != "",
-			"urls": s.URLs(), "tls": s.cfg.TLS, "sessions": len(sessions), "cert_sha256": fingerprint(s.certFile)})
+			"urls": s.URLs(), "tls": s.cfg.TLS, "sessions": len(sessions), "cert_sha256": fingerprint(s.certFile),
+			"domain": s.site().Domain})
 	})
 	mux.HandleFunc("POST /api/v1/panel/admin", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {

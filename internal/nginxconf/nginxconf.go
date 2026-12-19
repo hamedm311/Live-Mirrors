@@ -40,6 +40,7 @@ type Settings struct {
 	ListenHTTP   []string
 	ListenHTTPS  []string
 	NotifySocket string
+	PanelSocket  string // panel proxy socket; "" = no panel domain support
 }
 
 var (
@@ -268,9 +269,10 @@ func Render(s Settings, m model.Mirror) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// RenderAll renders every enabled mirror. Disabled mirrors get no server
-// block (their domains stop being served by LiveMirror).
-func RenderAll(s Settings, mirrors []model.Mirror) (map[string][]byte, error) {
+// RenderAll renders every enabled mirror, plus the panel domain when one is
+// set. Disabled mirrors get no server block (their domains stop being
+// served by LiveMirror).
+func RenderAll(s Settings, mirrors []model.Mirror, panel model.PanelSite) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	for _, m := range mirrors {
 		if !m.Enabled {
@@ -282,7 +284,32 @@ func RenderAll(s Settings, mirrors []model.Mirror) (map[string][]byte, error) {
 		}
 		out[FileName(m.ID)] = b
 	}
+	if panel.Domain != "" {
+		if id := DomainOwner(mirrors, panel.Domain); id != "" {
+			return nil, fmt.Errorf("domain %s is used both by the panel and by mirror %s", panel.Domain, id)
+		}
+		b, err := RenderPanel(s, panel)
+		if err != nil {
+			return nil, err
+		}
+		out[PanelFile] = b
+	}
 	return out, nil
+}
+
+// DomainOwner returns the ID of the enabled mirror serving domain, or "".
+func DomainOwner(mirrors []model.Mirror, domain string) string {
+	for _, m := range mirrors {
+		if !m.Enabled {
+			continue
+		}
+		for _, d := range m.Domains {
+			if strings.EqualFold(d, domain) {
+				return m.ID
+			}
+		}
+	}
+	return ""
 }
 
 type ApplyResult struct {

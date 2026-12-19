@@ -59,6 +59,10 @@
 
 ### فاز ۳: پنل وب
 - **آدرس:** `https://<IP-سرور>:8686/`. پنل به‌صورت پیش‌فرض با یک گواهی self-signed اجرا می‌شود که IPهای سرور را پوشش می‌دهد. مرورگر بار اول هشدار می‌دهد. برای اطمینان، اثر انگشت SHA-256 گواهی را با خروجی `livemirror panel status` مقایسه کنید.
+- **دامنه‌ی پنل (فعلاً `https://lms.hostbaran.com/`):**
+  - با `sudo livemirror panel domain lms.hostbaran.com` تنظیم می‌شود: یک server block در nginx ساخته می‌شود، گواهی Let's Encrypt گرفته می‌شود و HTTP به HTTPS هدایت می‌شود. certbot گواهی را خودکار تمدید می‌کند و monitor انقضای آن را مثل گواهی میرورها زیر نظر دارد.
+  - nginx درخواست‌ها را از طریق سوکت `/run/livemirror/panel.sock` به پنل می‌فرستد. فقط گروه nginx به این سوکت دسترسی دارد، پس IP واقعی کاربر (هدر `X-Real-IP`) فقط از همین مسیر پذیرفته می‌شود. قفل ورود، `panel.allow`، نشست‌ها و گزارش ممیزی همان IP واقعی را می‌بینند.
+  - آدرس IP:8686 به‌عنوان راه پشتیبان فعال می‌ماند.
 - **یک کاربر مدیر:**
   - رمز با bcrypt (cost 12) ذخیره می‌شود.
   - ورود دومرحله‌ای TOTP اختیاری است و با هر برنامه‌ی Authenticator کار می‌کند.
@@ -174,6 +178,8 @@ sudo livemirror panel status                 # آدرس، اثر انگشت گو
 sudo livemirror panel passwd [-user NAME]    # تعیین یا بازیابی رمز (همه‌ی نشست‌ها بسته می‌شوند)
 sudo livemirror panel totp-disable           # اگر گوشی گم شد
 sudo livemirror panel logout-all
+sudo livemirror panel domain lms.hostbaran.com  # پنل روی https://دامنه/ با گواهی Let's Encrypt
+sudo livemirror panel domain                    # وضعیت دامنه و انقضای گواهی؛ با -remove حذف می‌شود
 sudo livemirror mirror cert directadmin issue   # صدور گواهی از خط فرمان
 ```
 
@@ -182,6 +188,7 @@ sudo livemirror mirror cert directadmin issue   # صدور گواهی از خط 
 - `tls`: یکی از `self-signed`، `files` (همراه با `tls_cert` و `tls_key`) یا `off`.
 - `allow`: لیست IP یا CIDR.
 - `session_ttl` و `idle_timeout`.
+- `proxy_socket` (پیش‌فرض `/run/livemirror/panel.sock`): سوکتی که nginx برای دامنه‌ی پنل به آن وصل می‌شود. مقدار خالی، دامنه‌ی پنل را غیرفعال می‌کند.
 
 بخش `certs`:
 - `email`: ایمیل اختیاری برای Let's Encrypt.
@@ -275,6 +282,9 @@ sudo livemirror mirror set directadmin -tls-cert ... -tls-key ...
 | `/var/lib/livemirror/db-backups/` | پشتیبان‌های دیتابیس (`livemirror-<UTC>.db`) |
 | `/usr/local/libexec/livemirror/livemirror-selinux` | helper برچسب SELinux پوشه‌ی میرورها |
 | `/run/livemirror/admin.sock` | API مدیریتی برای CLI (فقط root و livemirror) |
+| `/run/livemirror/panel.sock` | پنل برای nginx (دامنه‌ی پنل؛ گروه nginx، ‎0660) |
+| `/etc/nginx/livemirror/sites/_panel.conf` | server block دامنه‌ی پنل (تولیدشده) |
+| `/var/log/nginx/livemirror-panel.{access,error}.log` | لاگ دامنه‌ی پنل |
 | `/var/lib/livemirror/panel-tls/` | گواهی self-signed پنل |
 | `/usr/local/libexec/livemirror/livemirror-cert` | helper صدور گواهی (اجرا با sudo) |
 | `<root>/.lm-tmp/` | دانلودهای نیمه‌کاره |

@@ -115,17 +115,18 @@ sudo livemirror doctor
 ترتیب مراحل مهم است. در کل فرایند، سرور dev همچنان سرویس می‌دهد تا DNS عوض شود، و بازگشت به dev همیشه ممکن است.
 
 ### ۴.۱ یک روز قبل
-TTL رکوردهای DNS دامنه‌های میرور (مثلاً `da.hostbaran.com`) را به **300 ثانیه** کاهش دهید.
+TTL رکوردهای DNS دامنه‌های میرور (مثلاً `da.hostbaran.com`) و دامنه‌ی پنل (`lms.hostbaran.com`) را به **300 ثانیه** کاهش دهید.
 
 ### ۴.۲ روی سرور dev: گرفتن نسخه‌ها
 
 ```bash
 sudo livemirror backup                       # → /var/lib/livemirror/db-backups/livemirror-<زمان>.db
-# فقط گواهی دامنه‌های میرور. /etc/letsencrypt روی dev گواهی سایت‌های دیگر را هم دارد و
+# فقط گواهی دامنه‌های میرور و پنل. /etc/letsencrypt روی dev گواهی سایت‌های دیگر را هم دارد و
 # نباید به prod منتقل شود، وگرنه certbot روی prod سعی می‌کند آن‌ها را هم تمدید کند.
-D=da.hostbaran.com
-sudo tar -C / -czpf /root/letsencrypt.tgz etc/letsencrypt/accounts \
-     etc/letsencrypt/live/$D etc/letsencrypt/archive/$D etc/letsencrypt/renewal/$D.conf
+# دیتابیس به گواهی پنل اشاره می‌کند، پس گواهی lms.hostbaran.com هم باید منتقل شود.
+L=etc/letsencrypt; F="$L/accounts"
+for D in da.hostbaran.com lms.hostbaran.com; do F="$F $L/live/$D $L/archive/$D $L/renewal/$D.conf"; done
+sudo tar -C / -czpf /root/letsencrypt.tgz $F
 sudo cp /etc/livemirror/config.json /root/livemirror-config.json
 ```
 
@@ -169,7 +170,7 @@ curl -I --resolve da.hostbaran.com:443:<IP-prod> https://da.hostbaran.com/robots
 #  → HTTP/1.1 200 و X-LiveMirror-Cache: HIT یا MISS
 ```
 
-در پنل prod (`https://<IP-prod>:8686/`) با همان حساب dev وارد شوید. چون IP عوض شده، اثر انگشت گواهی پنل هم تغییر کرده است. مقدار جدید را با `livemirror panel status` مقایسه کنید. سپس `sudo livemirror panel logout-all` را اجرا کنید تا نشست‌های منتقل‌شده از dev بسته شوند.
+تا وقتی DNS عوض نشده، `https://lms.hostbaran.com/` هنوز به dev می‌رود. در پنل prod (`https://<IP-prod>:8686/`) با همان حساب dev وارد شوید. چون IP عوض شده، اثر انگشت گواهی پنل هم تغییر کرده است. مقدار جدید را با `livemirror panel status` مقایسه کنید. سپس `sudo livemirror panel logout-all` را اجرا کنید تا نشست‌های منتقل‌شده از dev بسته شوند.
 
 **هشدارها:** اگر prod در ایران است، برای کانال تلگرام `api_url` (یک واسط یا relay) یا `proxy` تنظیم کنید و «ارسال آزمایشی» را بزنید.
 

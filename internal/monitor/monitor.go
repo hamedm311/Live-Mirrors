@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -115,7 +116,13 @@ func (m *Monitor) tick(ctx context.Context, force bool) {
 	// Certificates: shortly after start, then every 6 hours.
 	if force || (m.lastCerts.IsZero() && now.Sub(m.started) > 20*time.Second) || (!m.lastCerts.IsZero() && now.Sub(m.lastCerts) >= 6*time.Hour) {
 		m.lastCerts = now
-		m.checkCerts(ctx, cfg, mirrors)
+		targets := mirrors
+		// The panel domain certificate is watched like a mirror's.
+		if p, err := m.st.PanelSite(ctx); err == nil && p.TLSCert != "" {
+			targets = append(slices.Clone(mirrors), model.Mirror{ID: model.PanelSubject, Domains: []string{p.Domain},
+				TLSCert: p.TLSCert, TLSKey: p.TLSKey, Enabled: true})
+		}
+		m.checkCerts(ctx, cfg, targets)
 	}
 }
 

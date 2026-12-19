@@ -44,7 +44,8 @@
     "tls_key": "",
     "allow": [],
     "session_ttl": "168h",
-    "idle_timeout": "12h"
+    "idle_timeout": "12h",
+    "proxy_socket": "/run/livemirror/panel.sock"
   },
   "certs": {
     "helper": ["sudo", "-n", "/usr/local/libexec/livemirror/livemirror-cert"],
