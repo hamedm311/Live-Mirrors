@@ -10,23 +10,25 @@
 
 | مورد | توضیح |
 |---|---|
-| سیستم‌عامل | AlmaLinux / Rocky / RHEL 9 (روی AlmaLinux 9.8 تست شده است) |
-| بسته‌ها | `dnf install nginx certbot chrony policycoreutils-python-utils checkpolicy` |
-| ساعت دقیق | `systemctl enable --now chronyd`. کدهای ورود دومرحله‌ای و اعتبار گواهی‌ها به ساعت درست وابسته‌اند. |
+| سیستم‌عامل | Ubuntu 20.04+، Debian 11+، AlmaLinux / Rocky / RHEL / CentOS Stream / Oracle Linux 8+ (روی AlmaLinux 9.8 تست شده است) |
+| بسته‌ها | `install.sh` خودش نصب می‌کند: nginx، certbot (روی RHEL از EPEL)، و ابزارهای SELinux در صورت نیاز |
+| ساعت دقیق | `timedatectl set-ntp true` (chronyd یا systemd-timesyncd). کدهای ورود دومرحله‌ای و اعتبار گواهی‌ها به ساعت درست وابسته‌اند. |
 | DNS | دامنه‌ی هر میرور باید به IP همین سرور اشاره کند (تا لحظه‌ی انتقال، به سرور قبلی). |
 | فایروال | پورت‌های 80 و 443 برای همه باز باشد. پورت پنل (8686) را فقط برای IPهای مدیریتی باز کنید یا از VPN/تونل استفاده کنید. |
 | دیسک | پوشه‌ی هر میرور روی پارتیشنی با فضای کافی قرار بگیرد. با `quota` و `disk.min_free` می‌توانید جلوی پر شدن دیسک را بگیرید. |
 
-باینری روی ماشین build ساخته می‌شود (Go 1.27+) و به سرور منتقل می‌شود. روی سرور prod به Go نیازی نیست:
+روی سرور prod به Go نیازی نیست: `install.sh` بسته‌ی آماده را از Releases گیت‌هاب دریافت می‌کند.
+
+**تفاوت توزیع‌ها** را `deploy/install.sh` خودش تشخیص می‌دهد: گروه nginx (`nginx` روی RHEL، `www-data` روی Debian/Ubuntu)، مسیر CA bundle، مسیر `nginx` و `systemctl` در sudoers، تایمر تمدید certbot (`certbot-renew.timer`، `certbot.timer` یا snap) و فایروال (firewalld یا ufw).
+
+### فایروال
+
+`install.sh` پورت‌ها را در firewalld یا ufw (اگر فعال باشند) باز می‌کند. برای محدود کردن پنل به IP مدیریتی:
 
 ```bash
-make build                      # bin/livemirror
-rsync -a ./ prod:/opt/livemirror-src/      # یا فقط bin/ و deploy/ و README.md
-```
-
-### فایروال (firewalld)
-
-```bash
+# ufw (Ubuntu/Debian)
+ufw allow from <IP-مدیر> to any port 8686 proto tcp
+# firewalld (RHEL)
 firewall-cmd --permanent --add-service=http --add-service=https
 # پنل فقط از IP مدیریتی:
 firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="<IP-مدیر>/32" port port="8686" protocol="tcp" accept'

@@ -10,7 +10,6 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_BIN="${1:-$HERE/../bin/livemirror}"
-NGINX_GROUP="${NGINX_GROUP:-nginx}"
 SVC_USER=livemirror
 
 log()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
@@ -20,11 +19,35 @@ die()  { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "run as root (sudo)"
 [[ -x "$SRC_BIN" ]] || die "binary $SRC_BIN not found; run 'make build' first"
 command -v nginx >/dev/null || die "nginx is not installed"
-getent group "$NGINX_GROUP" >/dev/null || die "group $NGINX_GROUP not found (set NGINX_GROUP=...)"
+
+# Distribution differences (RHEL family vs Debian/Ubuntu), detected here so
+# that install.sh, update.sh and manual runs all agree.
+#  - nginx workers: user/group "nginx" (RHEL) or "www-data" (Debian/Ubuntu)
+if [[ -z ${NGINX_GROUP:-} ]]; then
+    NGINX_USER=$(sed -n 's/^[[:space:]]*user[[:space:]]\{1,\}\([A-Za-z0-9_.-]\{1,\}\).*;.*/\1/p' /etc/nginx/nginx.conf 2>/dev/null | awk 'NR==1')
+    for u in "$NGINX_USER" nginx www-data; do
+        if [[ -n $u ]] && id "$u" &>/dev/null; then NGINX_GROUP=$(id -gn "$u"); break; fi
+    done
+fi
+[[ -n ${NGINX_GROUP:-} ]] && getent group "$NGINX_GROUP" >/dev/null ||
+    die "can not tell the nginx group (no 'user' in /etc/nginx/nginx.conf); set NGINX_GROUP=..."
+#  - absolute command paths for sudoers and the config
+NGINX_BIN=/usr/sbin/nginx
+[[ -x $NGINX_BIN ]] || NGINX_BIN=$(command -v nginx)
+SYSTEMCTL_BIN=/usr/bin/systemctl
+[[ -x $SYSTEMCTL_BIN ]] || SYSTEMCTL_BIN=$(command -v systemctl)
+#  - system CA bundle (verifies HTTPS origins)
+CA_BUNDLE=""
+for f in /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/certs/ca-certificates.crt /etc/ssl/ca-bundle.pem; do
+    [[ -f $f ]] && { CA_BUNDLE=$f; break; }
+done
+[[ -n $CA_BUNDLE ]] || die "no system CA bundle found (install ca-certificates)"
+NOLOGIN=$(command -v nologin || echo /usr/sbin/nologin)
+log "system: nginx group $NGINX_GROUP, $NGINX_BIN, $SYSTEMCTL_BIN, CA $CA_BUNDLE"
 
 log "service user"
 if ! id "$SVC_USER" &>/dev/null; then
-    useradd --system --home-dir /var/lib/livemirror --no-create-home --shell /sbin/nologin "$SVC_USER"
+    useradd --system --home-dir /var/lib/livemirror --no-create-home --shell "$NOLOGIN" "$SVC_USER"
 fi
 usermod -a -G "$NGINX_GROUP" "$SVC_USER"
 
@@ -45,7 +68,7 @@ log "helpers -> /usr/local/libexec/livemirror/ (livemirror-cert, livemirror-seli
 install -d -m 0755 /usr/local/libexec/livemirror
 install -m 0755 -o root -g root "$HERE/livemirror-cert" /usr/local/libexec/livemirror/livemirror-cert
 install -m 0755 -o root -g root "$HERE/livemirror-selinux" /usr/local/libexec/livemirror/livemirror-selinux
-command -v certbot >/dev/null || warn "certbot is not installed: SSL from the panel will not work (dnf install certbot)"
+command -v certbot >/dev/null || warn "certbot is not installed: SSL from the panel will not work (dnf/apt install certbot)"
 install -d -m 0755 /etc/letsencrypt   # must exist: the unit makes it writable for certbot
 
 log "directories"
@@ -57,12 +80,19 @@ install -d -m 0755 /var/www/livemirror-acme
 if [[ ! -f /etc/livemirror/config.json ]]; then
     log "config -> /etc/livemirror/config.json"
     install -m 0640 -o root -g "$SVC_USER" "${LIVEMIRROR_CONFIG_SRC:-$HERE/config.example.json}" /etc/livemirror/config.json
+    # The example is written for RHEL: adapt it to this system.
+    sed -i -e "s|\"notify_socket_group\": \"nginx\"|\"notify_socket_group\": \"$NGINX_GROUP\"|" \
+        -e "s|\"/etc/pki/tls/certs/ca-bundle.crt\"|\"$CA_BUNDLE\"|" \
+        -e "s|\"/usr/sbin/nginx\"|\"$NGINX_BIN\"|" \
+        -e "s|\"/usr/bin/systemctl\"|\"$SYSTEMCTL_BIN\"|" /etc/livemirror/config.json
 else
     log "keeping existing /etc/livemirror/config.json"
 fi
 
 log "sudoers (nginx -t / reload / certificate + SELinux helpers only)"
 install -m 0440 "$HERE/sudoers.livemirror" /etc/sudoers.d/livemirror.tmp
+sed -i -e "s|/usr/sbin/nginx -t|$NGINX_BIN -t|" -e "s|/usr/bin/systemctl reload nginx|$SYSTEMCTL_BIN reload nginx|" \
+    /etc/sudoers.d/livemirror.tmp
 if visudo -cf /etc/sudoers.d/livemirror.tmp >/dev/null; then
     mv -f /etc/sudoers.d/livemirror.tmp /etc/sudoers.d/livemirror
 else

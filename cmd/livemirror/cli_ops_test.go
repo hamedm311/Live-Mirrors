@@ -40,3 +40,21 @@ func TestContainsWord(t *testing.T) {
 		t.Fatal("containsWord")
 	}
 }
+
+func TestNginxUserRe(t *testing.T) {
+	for conf, want := range map[string]string{
+		"user nginx;\nworker_processes auto;":                "nginx",
+		"# comment\nuser www-data;\npid /run/nginx.pid;":     "www-data",
+		"  user  www-data www-data ;\n":                      "www-data",
+		"#user nobody;\nevents {}\n":                         "",
+		"worker_processes 1;\nuser_agent_foo on;\nuser web;": "web",
+	} {
+		got := ""
+		if m := nginxUserRe.FindStringSubmatch(conf); m != nil {
+			got = m[1]
+		}
+		if got != want {
+			t.Errorf("%q: got %q, want %q", conf, got, want)
+		}
+	}
+}

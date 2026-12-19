@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# LiveMirror installer for a new server (AlmaLinux / Rocky / RHEL 8, 9, 10).
+# LiveMirror installer for a new server:
+#   Ubuntu 20.04+, Debian 11+, AlmaLinux / Rocky / RHEL / CentOS Stream / Oracle Linux 8+
 #
 #   bash <(curl -fsSL https://raw.githubusercontent.com/hamedm311/Live-Mirrors/main/install.sh)
 #
@@ -16,7 +17,7 @@
 #   --source [--branch NAME]   build from source (needs Go; downloads it if missing)
 #   --check                    only check the prerequisites, change nothing
 #   --yes                      do not ask for confirmation
-#   --no-firewall              leave firewalld alone
+#   --no-firewall              leave firewalld / ufw alone
 #   --reinstall                run even if LiveMirror is already installed
 set -euo pipefail
 
@@ -76,7 +77,7 @@ while [[ $# -gt 0 ]]; do
         --yes|-y) ASSUME_YES=1 ;;
         --no-firewall) FIREWALL=0 ;;
         --reinstall) REINSTALL=1 ;;
-        -h|--help) sed -n '2,24p' "${BASH_SOURCE[0]}" 2>/dev/null || true; exit 0 ;;
+        -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}" 2>/dev/null || true; exit 0 ;;
         *) die "unknown option $1 (see --help)" ;;
     esac
     shift
@@ -97,7 +98,24 @@ resolve4() { getent ahostsv4 "$1" 2>/dev/null | awk '{print $1}' | sort -u; }
 
 # ------------------------------------------------------------------ checks
 
-OS_MAJOR="" ARCH="" PKGS=() NGINX_FRESH=0
+OS_MAJOR="" ARCH="" PKGS=() NGINX_FRESH=0 FAMILY=""
+
+# Package names differ between the families.
+pkg_for() { # command -> package
+    case $1 in
+        sha256sum) echo coreutils ;;
+        ss|ip) [[ $FAMILY == debian ]] && echo iproute2 || echo iproute ;;
+        flock) echo util-linux ;;
+        *) echo "$1" ;;
+    esac
+}
+certbot_timer() { # the renewal timer of the installed certbot, if any
+    local t
+    for t in certbot-renew.timer certbot.timer snap.certbot.renew.timer; do
+        systemctl list-unit-files "$t" --no-legend 2>/dev/null | grep -q "^$t" && { echo "$t"; return; }
+    done
+}
+
 preflight() {
     step "Checking prerequisites"
     [[ $EUID -eq 0 ]] || die "run as root: sudo bash install.sh (or sudo -i first)"
@@ -107,11 +125,19 @@ preflight() {
     . /etc/os-release 2>/dev/null || die "/etc/os-release missing: unsupported system"
     OS_MAJOR=${VERSION_ID:-0}
     OS_MAJOR=${OS_MAJOR%%.*}
-    if [[ " ${ID:-} ${ID_LIKE:-} " =~ \ (rhel|centos)\  ]] && [[ $OS_MAJOR =~ ^[0-9]+$ ]] && ((OS_MAJOR >= 8)); then
-        ok "operating system: ${PRETTY_NAME:-$ID}"
-    else
-        bad "operating system ${PRETTY_NAME:-unknown} is not supported (AlmaLinux, Rocky, RHEL, CentOS Stream or Oracle Linux 8+)"
-    fi
+    [[ $OS_MAJOR =~ ^[0-9]+$ ]] || OS_MAJOR=0
+    local supported="Ubuntu 20.04+, Debian 11+, AlmaLinux/Rocky/RHEL/CentOS Stream/Oracle Linux 8+"
+    case " ${ID:-} ${ID_LIKE:-} " in
+        *" ubuntu "*|*" debian "*) FAMILY=debian ;;
+        *" rhel "*|*" centos "*) FAMILY=rhel ;;
+    esac
+    case "$FAMILY:${ID:-}" in
+        debian:ubuntu) ((OS_MAJOR >= 20)) && ok "operating system: $PRETTY_NAME" || bad "$PRETTY_NAME is too old ($supported)" ;;
+        debian:debian) ((OS_MAJOR >= 11 || OS_MAJOR == 0)) && ok "operating system: $PRETTY_NAME" || bad "$PRETTY_NAME is too old ($supported)" ;;
+        debian:*) warn "operating system: ${PRETTY_NAME:-$ID} (a Debian/Ubuntu derivative: not tested, continuing)" ;;
+        rhel:*) ((OS_MAJOR >= 8)) && ok "operating system: ${PRETTY_NAME:-$ID}" || bad "${PRETTY_NAME:-$ID} is too old ($supported)" ;;
+        *) bad "operating system ${PRETTY_NAME:-unknown} is not supported ($supported)" ;;
+    esac
     case $(uname -m) in
         x86_64) ARCH=amd64 ;;
         aarch64) ARCH=arm64 ;;
@@ -119,7 +145,10 @@ preflight() {
     esac
     [[ -n $ARCH ]] && ok "architecture: $(uname -m)"
     [[ -d /run/systemd/system ]] && ok "systemd" || bad "systemd is not running (containers without systemd are not supported)"
-    command -v dnf >/dev/null && ok "package manager: dnf" || bad "dnf not found"
+    case $FAMILY in
+        rhel) command -v dnf >/dev/null && ok "package manager: dnf" || bad "dnf not found" ;;
+        debian) command -v apt-get >/dev/null && ok "package manager: apt" || bad "apt-get not found" ;;
+    esac
 
     local mem_mb disk_mb
     mem_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
@@ -154,24 +183,31 @@ preflight() {
         PKGS+=(nginx)
         NGINX_FRESH=1
     fi
-    if command -v certbot >/dev/null; then ok "certbot installed"; else info "certbot: will be installed (EPEL)"; PKGS+=(certbot); fi
-    for c in curl tar sha256sum openssl sudo ss ip; do
-        command -v "$c" >/dev/null || PKGS+=("$(case $c in sha256sum) echo coreutils ;; ss|ip) echo iproute ;; *) echo "$c" ;; esac)")
+    if command -v certbot >/dev/null; then ok "certbot installed ($(command -v certbot))"
+    else info "certbot: will be installed ($([[ $FAMILY == rhel ]] && echo EPEL || echo apt))"; PKGS+=(certbot); fi
+    local c
+    for c in curl tar sha256sum openssl sudo ss ip flock; do
+        command -v "$c" >/dev/null || PKGS+=("$(pkg_for "$c")")
     done
+    [[ -f /etc/pki/tls/certs/ca-bundle.crt || -f /etc/ssl/certs/ca-certificates.crt ]] || PKGS+=(ca-certificates)
 
     if command -v selinuxenabled >/dev/null && selinuxenabled; then
         info "SELinux: $(getenforce) (policy module will be installed)"
         command -v semanage >/dev/null || PKGS+=(policycoreutils-python-utils)
         command -v checkmodule >/dev/null || PKGS+=(checkpolicy)
     else
-        info "SELinux: disabled"
+        info "SELinux: not active"
+    fi
+    if command -v aa-status >/dev/null && aa-status 2>/dev/null | grep -qw nginx; then
+        warn "AppArmor confines nginx on this server: allow it to use /run/livemirror/*.sock if doctor reports notification errors"
     fi
 
     if [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null) == yes ]]; then ok "clock synchronised (NTP)"
-    else warn "clock is not NTP-synchronised (two-factor codes and certificates need the right time): systemctl enable --now chronyd"; fi
+    else warn "clock is not NTP-synchronised (two-factor codes and certificates need the right time): timedatectl set-ntp true"; fi
 
     if systemctl is-active --quiet firewalld 2>/dev/null; then info "firewalld active: ports will be opened"
-    else info "firewalld not running: open ports 80/443 (and the panel port) in any other firewall yourself"; fi
+    elif command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then info "ufw active: ports will be opened"
+    else info "no active firewalld/ufw: if another firewall (or the provider's) is used, open 80/443 and the panel port there"; fi
 
     if [[ -x /usr/local/bin/livemirror && $REINSTALL == 0 ]]; then
         printf '\n  LiveMirror %s is already installed on this server.\n' "$(/usr/local/bin/livemirror version 2>/dev/null || echo '?')"
@@ -263,7 +299,11 @@ FORCE_DNS=0
 install_packages() {
     step "Packages"
     ((${#PKGS[@]})) && info "installing: ${PKGS[*]}"
-    if [[ " ${PKGS[*]} " == *" certbot "* ]] && ! rpm -q epel-release >/dev/null 2>&1; then
+    if [[ $FAMILY == debian ]]; then
+        export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l
+        ((${#PKGS[@]})) && { apt-get update -qq >/dev/null 2>&1 || warn "apt-get update failed: package lists may be stale"; }
+    fi
+    if [[ $FAMILY == rhel && " ${PKGS[*]} " == *" certbot "* ]] && ! rpm -q epel-release >/dev/null 2>&1; then
         if ! dnf -y -q install epel-release >/dev/null 2>&1; then
             # RHEL itself has no epel-release package in its repositories.
             dnf -y -q install "https://dl.fedoraproject.org/pub/epel/epel-release-latest-${OS_MAJOR}.noarch.rpm" >/dev/null 2>&1 ||
@@ -272,11 +312,11 @@ install_packages() {
     fi
     local p failed=()
     for p in "${PKGS[@]}"; do
-        if dnf -y -q install "$p" >/dev/null 2>&1; then ok "$p"; else failed+=("$p"); fi
+        if pkg_install "$p"; then ok "$p"; else failed+=("$p"); fi
     done
     if ((${#failed[@]})); then
-        if [[ " ${failed[*]} " == *" nginx "* ]]; then die "could not install nginx (dnf install nginx)"; fi
-        if [[ " ${failed[*]} " == *" certbot "* && $MODE == domain ]]; then die "could not install certbot, needed for the panel domain (dnf install certbot)"; fi
+        if [[ " ${failed[*]} " == *" nginx "* ]]; then die "could not install nginx ($PKG_HINT nginx)"; fi
+        if [[ " ${failed[*]} " == *" certbot "* && $MODE == domain ]]; then die "could not install certbot, needed for the panel domain ($PKG_HINT certbot)"; fi
         warn "not installed: ${failed[*]}"
     fi
     if ((NGINX_FRESH)); then
@@ -286,8 +326,23 @@ install_packages() {
         systemctl enable --now nginx >/dev/null 2>&1 || die "nginx failed to start: journalctl -u nginx"
         ok "nginx started"
     fi
-    if command -v certbot >/dev/null; then
-        systemctl enable --now certbot-renew.timer >/dev/null 2>&1 && ok "automatic certificate renewal (certbot-renew.timer)" || true
+    local t
+    t=$(certbot_timer)
+    if [[ -n $t ]]; then
+        systemctl enable --now "$t" >/dev/null 2>&1 && ok "automatic certificate renewal ($t)" || warn "could not enable $t"
+    elif command -v certbot >/dev/null; then
+        warn "no certbot renewal timer found: make sure 'certbot renew' runs regularly (cron)"
+    fi
+}
+
+PKG_HINT=""
+pkg_install() {
+    if [[ $FAMILY == debian ]]; then
+        PKG_HINT="apt-get install"
+        apt-get install -y -qq --no-install-recommends "$1" >/dev/null 2>&1
+    else
+        PKG_HINT="dnf install"
+        dnf -y -q install "$1" >/dev/null 2>&1
     fi
 }
 
@@ -453,12 +508,22 @@ EOF
 }
 
 open_firewall() {
-    [[ $FIREWALL == 1 ]] && systemctl is-active --quiet firewalld 2>/dev/null || return 0
-    step "Firewall (firewalld)"
-    firewall-cmd -q --permanent --add-service=http --add-service=https
-    [[ $MODE == ip ]] && firewall-cmd -q --permanent --add-port="$PANEL_PORT/tcp"
-    firewall-cmd -q --reload
-    ok "opened 80, 443$([[ $MODE == ip ]] && echo ", $PANEL_PORT")"
+    [[ $FIREWALL == 1 ]] || return 0
+    local ports="80, 443$([[ $MODE == ip ]] && echo ", $PANEL_PORT")"
+    if systemctl is-active --quiet firewalld 2>/dev/null; then
+        step "Firewall (firewalld)"
+        firewall-cmd -q --permanent --add-service=http --add-service=https
+        [[ $MODE == ip ]] && firewall-cmd -q --permanent --add-port="$PANEL_PORT/tcp"
+        firewall-cmd -q --reload
+        ok "opened $ports"
+    elif command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+        step "Firewall (ufw)"
+        ufw allow 80/tcp >/dev/null
+        ufw allow 443/tcp >/dev/null
+        [[ $MODE == ip ]] && ufw allow "$PANEL_PORT/tcp" >/dev/null
+        ok "opened $ports"
+    fi
+    return 0
 }
 
 panel_domain() {

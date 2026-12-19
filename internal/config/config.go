@@ -195,7 +195,7 @@ func Default() Config {
 			KeepBackups: 20,
 			TestCmd:     []string{"sudo", "-n", "/usr/sbin/nginx", "-t"},
 			ReloadCmd:   []string{"sudo", "-n", "/usr/bin/systemctl", "reload", "nginx"},
-			TrustedCA:   "/etc/pki/tls/certs/ca-bundle.crt",
+			TrustedCA:   DefaultTrustedCA(),
 			LogDir:      "/var/log/nginx",
 			AcmeRoot:    "/var/www/livemirror-acme",
 			ListenHTTP:  []string{"80", "[::]:80"},
@@ -301,4 +301,21 @@ func (c Config) Validate() error {
 		errs = append(errs, errors.New("nginx.listen_http needs at least one entry"))
 	}
 	return errors.Join(errs...)
+}
+
+// CA bundles of the supported distributions, most common first.
+var caBundles = []string{
+	"/etc/pki/tls/certs/ca-bundle.crt",   // RHEL, AlmaLinux, Rocky
+	"/etc/ssl/certs/ca-certificates.crt", // Debian, Ubuntu
+	"/etc/ssl/ca-bundle.pem",             // SUSE
+}
+
+// DefaultTrustedCA returns the system CA bundle nginx uses to verify origins.
+func DefaultTrustedCA() string {
+	for _, f := range caBundles {
+		if _, err := os.Stat(f); err == nil {
+			return f
+		}
+	}
+	return caBundles[0]
 }

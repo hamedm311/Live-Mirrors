@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -381,7 +382,11 @@ func (d *doctor) checkSudo() {
 		d.warn("sudo", "re-run deploy/install.sh", "%s is from an older version", f)
 		return
 	}
-	if _, err := run("sudo", "-n", "-l", "-U", "livemirror", "/usr/sbin/nginx", "-t"); err != nil {
+	testCmd := d.cfg.Nginx.TestCmd
+	if len(testCmd) > 2 && testCmd[0] == "sudo" && testCmd[1] == "-n" {
+		testCmd = testCmd[2:]
+	}
+	if _, err := run("sudo", append([]string{"-n", "-l", "-U", "livemirror"}, testCmd...)...); err != nil {
 		d.fail("sudo", "check "+f, "the livemirror user may not run nginx -t through sudo")
 		return
 	}
@@ -410,6 +415,10 @@ func (d *doctor) checkNginx() {
 		return
 	}
 	d.ok("nginx", "configuration valid, LiveMirror include loaded")
+	if _, err := os.Stat(d.cfg.Nginx.TrustedCA); err != nil {
+		d.fail("nginx", "set nginx.trusted_ca in the config to "+config.DefaultTrustedCA(),
+			"CA bundle %s (nginx.trusted_ca) not found: HTTPS origins can not be verified", d.cfg.Nginx.TrustedCA)
+	}
 	if b, err := os.ReadFile("/etc/nginx/nginx.conf"); err == nil {
 		if m := strings.Fields(grepLine(string(b), "worker_connections")); len(m) >= 2 {
 			if n, _ := strconv.Atoi(strings.TrimSuffix(m[1], ";")); n > 0 && n < 4096 {
@@ -543,8 +552,8 @@ func (d *doctor) checkMirrors() {
 		}
 		if m.TLSCert != "" {
 			if _, err := exec.LookPath("certbot"); err == nil {
-				if act, _ := run("systemctl", "is-active", "certbot-renew.timer"); act != "active" && strings.HasPrefix(m.TLSCert, "/etc/letsencrypt/") {
-					d.warn(area, "systemctl enable --now certbot-renew.timer", "automatic certificate renewal (certbot-renew.timer) is %s", act)
+				if timer, act := certbotTimer(); act != "active" && strings.HasPrefix(m.TLSCert, "/etc/letsencrypt/") {
+					d.warn(area, "systemctl enable --now "+timer, "automatic certificate renewal (%s) is %s", timer, act)
 				}
 			}
 		}
@@ -803,15 +812,33 @@ func (d *doctor) checkTime() {
 		return
 	}
 	if out != "yes" {
-		d.warn("time", "systemctl enable --now chronyd", "clock is not NTP-synchronised: two-factor codes and certificates depend on it")
+		d.warn("time", "timedatectl set-ntp true (chronyd or systemd-timesyncd)", "clock is not NTP-synchronised: two-factor codes and certificates depend on it")
 	} else {
 		d.ok("time", "clock synchronised")
 	}
 }
 
+// certbotTimer returns the renewal timer of the installed certbot
+// (RHEL/EPEL, Debian/Ubuntu package, snap) and its state.
+func certbotTimer() (name, state string) {
+	for _, t := range []string{"certbot-renew.timer", "certbot.timer", "snap.certbot.renew.timer"} {
+		act, _ := run("systemctl", "is-active", t)
+		if act == "active" {
+			return t, act
+		}
+		if out, _ := run("systemctl", "list-unit-files", t, "--no-legend"); strings.HasPrefix(out, t) {
+			name, state = t, act
+		}
+	}
+	if name == "" {
+		return "certbot-renew.timer", "missing"
+	}
+	return name, state
+}
+
 func (d *doctor) checkFirewall() {
 	if act, _ := run("systemctl", "is-active", "firewalld"); act != "active" {
-		d.info("firewall", "firewalld is not running")
+		d.checkUFW()
 		return
 	}
 	if !d.root {
@@ -832,6 +859,37 @@ func (d *doctor) checkFirewall() {
 	}
 	if _, port, err := net.SplitHostPort(d.cfg.Panel.Listen); err == nil && port != "" && !strings.Contains(out, port+"/tcp") {
 		d.info("firewall", "panel port %s is not open in firewalld (fine if you reach it through a VPN/tunnel)", port)
+	}
+}
+
+// checkUFW covers Debian/Ubuntu servers without firewalld.
+func (d *doctor) checkUFW() {
+	out, err := run("ufw", "status")
+	if err != nil || !d.root {
+		d.info("firewall", "neither firewalld nor ufw is active")
+		return
+	}
+	if !strings.Contains(out, "Status: active") {
+		d.info("firewall", "ufw is not active")
+		return
+	}
+	allowed := func(port string) bool {
+		for _, l := range strings.Split(out, "\n") {
+			f := strings.Fields(l)
+			if len(f) >= 2 && strings.Contains(l, "ALLOW") &&
+				(f[0] == port || f[0] == port+"/tcp" || f[0] == "Nginx" || (port == "80" && f[0] == "WWW") || (port == "443" && f[0] == "WWW")) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, p := range []string{"80", "443"} {
+		if !allowed(p) {
+			d.warn("firewall", "ufw allow "+p+"/tcp", "port %s is not open in ufw", p)
+		}
+	}
+	if _, port, err := net.SplitHostPort(d.cfg.Panel.Listen); err == nil && port != "" && !strings.HasPrefix(d.cfg.Panel.Listen, "127.") && !allowed(port) {
+		d.info("firewall", "panel port %s is not open in ufw (fine if you reach it through a VPN/tunnel)", port)
 	}
 }
 
@@ -895,9 +953,27 @@ func anyLocal(addrs []string, local map[string]bool) bool {
 	return false
 }
 
+// nginxUser is the worker user from the "user" directive of nginx.conf
+// (nginx on RHEL, www-data on Debian/Ubuntu).
+func nginxUser() string {
+	if b, err := os.ReadFile("/etc/nginx/nginx.conf"); err == nil {
+		if m := nginxUserRe.FindSubmatch(b); m != nil {
+			return string(m[1])
+		}
+	}
+	for _, n := range []string{"nginx", "www-data"} {
+		if _, err := user.Lookup(n); err == nil {
+			return n
+		}
+	}
+	return "nobody"
+}
+
+var nginxUserRe = regexp.MustCompile(`(?m)^\s*user\s+([A-Za-z0-9_.-]+)[^;]*;`)
+
 func lookupNginx(group string) (uid int, gids map[int]bool) {
 	uid, gids = -1, map[int]bool{}
-	if u, err := user.Lookup("nginx"); err == nil {
+	if u, err := user.Lookup(nginxUser()); err == nil {
 		uid, _ = strconv.Atoi(u.Uid)
 		if g, err := strconv.Atoi(u.Gid); err == nil {
 			gids[g] = true
