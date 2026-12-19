@@ -94,6 +94,7 @@ default_ip() { ip -4 route get 1.1.1.1 2>/dev/null | awk 'NR==1 {for (i=1;i<NF;i
 listener() { # listener PORT -> "process" of a TCP listener, or nothing
     ss -Hltnp "sport = :$1" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | awk 'NR==1'
 }
+gh_api() { curl -fsSL --max-time 30 -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/$1"; }
 resolve4() { getent ahostsv4 "$1" 2>/dev/null | awk '{print $1}' | sort -u; }
 
 # ------------------------------------------------------------------ checks
@@ -163,6 +164,7 @@ preflight() {
     if [[ -z $PACKAGE ]]; then
         if curl -fsS -o /dev/null --max-time 15 "https://api.github.com/repos/$REPO"; then
             ok "GitHub reachable (github.com/$REPO)"
+            check_source_of_software
         else
             bad "can not reach api.github.com: check DNS/outbound HTTPS, or download the package elsewhere and use --package FILE"
         fi
@@ -222,6 +224,44 @@ preflight() {
         exit 1
     fi
     ok "all prerequisites met"
+}
+
+# Where the program will come from: a release package (GitHub only), or a
+# source build, which needs go.dev and proxy.golang.org. Google refuses
+# both from some countries (e.g. Iran), so check before changing anything.
+RELEASE_TAG=""
+check_source_of_software() {
+    if [[ $SOURCE == 0 ]]; then
+        if [[ -n $WANT_VERSION ]]; then
+            RELEASE_TAG=$WANT_VERSION
+            curl -fsS -o /dev/null --max-time 15 "https://api.github.com/repos/$REPO/releases/tags/$WANT_VERSION" ||
+                { bad "release $WANT_VERSION not found on github.com/$REPO/releases"; return; }
+        else
+            RELEASE_TAG=$(gh_api releases/latest 2>/dev/null | sed -n 's/^ *"tag_name": *"\([^"]*\)".*/\1/p' | awk 'NR==1' || true)
+        fi
+        if [[ -n $RELEASE_TAG ]]; then
+            ok "release $RELEASE_TAG available (ready-made package, no Go needed)"
+            return
+        fi
+        info "no release published on github.com/$REPO yet: LiveMirror would be built from source"
+    fi
+    local go_ok=0 code before=${#ERRORS[@]}
+    for g in "$(command -v go 2>/dev/null)" /usr/local/go/bin/go "$BASE/go/bin/go"; do [[ -x $g ]] && go_ok=1; done
+    if ((go_ok == 0)); then
+        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "${GO_DOWNLOAD_BASE:-https://go.dev/dl}/?mode=json" || true)
+        if [[ $code != 200 ]]; then
+            bad "Go can not be downloaded from this server (${GO_DOWNLOAD_BASE:-go.dev} answered ${code:-nothing}; Google blocks some countries)"
+        fi
+    fi
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "${GOPROXY_PROBE:-https://proxy.golang.org/golang.org/x/term/@v/list}" || true)
+    if [[ $code != 200 && -z ${GOPROXY:-} ]]; then
+        bad "the Go module proxy (proxy.golang.org) answered ${code:-nothing}: dependencies can not be downloaded"
+    fi
+    if ((${#ERRORS[@]} > before)); then
+        ERRORS+=("=> install from a release instead: the maintainer publishes one by pushing a tag (git tag v1.0.0 && git push origin v1.0.0), then run this installer again; or copy a package here and use --package FILE")
+    else
+        ok "source build possible (go.dev and proxy.golang.org reachable)"
+    fi
 }
 
 # ------------------------------------------------------------------ questions
@@ -365,7 +405,6 @@ WORK="" REL_DIR="" REL_VERSION="" CHANNEL=release SOURCE_SHA=""
 cleanup() { [[ -n $WORK ]] && rm -rf "$WORK"; return 0; }
 trap cleanup EXIT
 
-gh_api() { curl -fsSL --max-time 30 -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/$1"; }
 
 # unpack PACKAGE_FILE -> sets REL_DIR/REL_VERSION
 unpack() {
@@ -388,7 +427,7 @@ stage_release() { # move a prepared tree to $BASE/releases/$REL_VERSION
 }
 
 fetch_release() {
-    local tag=$WANT_VERSION name
+    local tag=${RELEASE_TAG:-$WANT_VERSION} name
     if [[ -z $tag ]]; then
         tag=$(gh_api releases/latest 2>/dev/null | sed -n 's/^ *"tag_name": *"\([^"]*\)".*/\1/p' | awk 'NR==1') || true
         if [[ -z $tag ]]; then
