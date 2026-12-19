@@ -173,6 +173,8 @@ func (m *Manager) evict(ctx context.Context, ids []string, need int64, reason st
 			freed += size
 			m.counters.Evicted.Add(1)
 			m.counters.EvictedBytes.Add(size)
+			m.mc(f.MirrorID).Evicted.Add(1)
+			m.mc(f.MirrorID).EvictedBytes.Add(size)
 		}
 		if !progressed {
 			break

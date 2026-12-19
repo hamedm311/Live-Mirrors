@@ -77,6 +77,9 @@ const ICONS = {
   copy: 'M9 9h12v12H9zM5 15H3V3h12v2',
   key: 'M21 2l-2 2M15.5 7.5l3 3L22 7l-3-3M11.4 11.6a5.5 5.5 0 1 1-7.8 7.8 5.5 5.5 0 0 1 7.8-7.8zM11.4 11.6 19 4',
   clock: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 6v6l4 2',
+  bell: 'M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0',
+  bellOff: 'M13.7 21a2 2 0 0 1-3.4 0M18.6 13A17.9 17.9 0 0 1 18 8M6.3 6.3A5.9 5.9 0 0 0 6 8c0 7-3 9-3 9h14M18 8a6 6 0 0 0-9.3-5M2 2l20 20',
+  send: 'M22 2 11 13M22 2l-7 20-4-9-9-4z',
 };
 
 function icon(name) {
@@ -114,6 +117,11 @@ const LRI = '\u2066', PDI = '\u2069';
 function fmtNum(n) { return nf.format(n || 0); }
 
 function ltr(s) { return LRI + s + PDI; }
+
+// bidiText isolates the Latin runs (hosts, versions, dates, commands) of a
+// Persian sentence that came from the server, like alerts.bidi in Go.
+const LTR_RUN = /[A-Za-z0-9(/@~$<-][\x20-\x7e]*[A-Za-z0-9)/\]>%]|[A-Za-z0-9]/g;
+function bidiText(s) { return String(s || '').replace(LTR_RUN, m => LRI + m + PDI); }
 
 function fmtBytes(n, digits = 1) {
   n = Number(n) || 0;
@@ -361,7 +369,7 @@ async function copyText(text) {
 
 // ================================================================ app state, theme, router
 
-const state = { me: null, mirrors: [], online: true, failed: 0 };
+const state = { me: null, mirrors: [], online: true, failed: 0, alerts: 0 };
 let current = null; // active page context
 
 const THEMES = ['auto', 'light', 'dark'];
@@ -387,8 +395,9 @@ function setOnline(on) {
 const NAV = [
   { path: '/', label: 'داشبورد', icon: 'grid' },
   { path: '/mirrors', label: 'میرورها', icon: 'server' },
-  { path: '/jobs', label: 'صف دانلود', icon: 'download', count: true },
+  { path: '/jobs', label: 'صف دانلود', icon: 'download', badge: ['nav-failed', 'دانلودهای ناموفق'] },
   { path: '/files', label: 'فایل‌ها', icon: 'folder' },
+  { path: '/alerts', label: 'هشدارها', icon: 'bell', badge: ['nav-alerts', 'هشدارهای فعال'] },
   { sep: true },
   { path: '/events', label: 'رویدادها', icon: 'activity' },
   { path: '/audit', label: 'گزارش ممیزی', icon: 'shield' },
@@ -402,6 +411,7 @@ const ROUTES = [
   [/^\/mirrors\/([^/]+)$/, () => pageMirrorEdit, '/mirrors'],
   [/^\/jobs$/, () => pageJobs, '/jobs'],
   [/^\/files$/, () => pageFiles, '/files'],
+  [/^\/alerts$/, () => pageAlerts, '/alerts'],
   [/^\/events$/, () => pageEvents, '/events'],
   [/^\/audit$/, () => pageAudit, '/audit'],
   [/^\/settings$/, () => pageSettings, '/settings'],
@@ -563,7 +573,7 @@ function renderShell() {
   const nav = h('nav', { class: 'nav', 'aria-label': 'منوی اصلی' }, NAV.map(n => n.sep
     ? h('div', { class: 'nav-sep', role: 'separator' })
     : h('a', { href: '#' + n.path, 'data-path': n.path }, icon(n.icon), n.label,
-      n.count && h('span', { class: 'count hidden', id: 'nav-failed', title: 'دانلودهای ناموفق' }))));
+      n.badge && h('span', { class: 'count hidden', id: n.badge[0], title: n.badge[1] }))));
 
   const updateThemeBtn = () => {
     replace(themeBtn, icon(THEME_ICON[theme()]));
@@ -616,6 +626,7 @@ function startStatusPoll() {
       try {
         const live = await GET('/live');
         updateFailedBadge(live.jobs && live.jobs.failed);
+        updateAlertBadge(live.alerts_firing);
       } catch { /* shown via setOnline */ }
     }
     statusTimer = setTimeout(tick, 15000);
@@ -848,6 +859,7 @@ async function pageDashboard(ctx) {
   const activeBody = h('div');
   const diskBody = h('div');
   const failBody = h('div');
+  const banner = h('div', { class: 'hidden' });
   let showTable = false;
   let lastDays = [];
   let chart = null;
@@ -859,13 +871,26 @@ async function pageDashboard(ctx) {
   } });
 
   replace(ctx.el,
+    banner,
     kpiBox,
     h('div', { class: 'grid grid-main' },
       card('ترافیک ۱۴ روز اخیر', { sub: 'حجم تحویل‌شده به کاربران', actions: tableBtn }, chartBody),
       card('فضای دیسک', { flush: false }, diskBody)),
     h('div', { class: 'grid grid-main', css: { marginTop: '16px' } },
       card('دانلودهای در جریان', { sub: 'به‌روزرسانی زنده', flush: true }, activeBody),
-      card('آخرین خطاها', { flush: true, actions: h('a', { href: '#/jobs?status=failed', class: 'btn sm ghost' }, 'همه') }, failBody)));
+      card('آخرین خطاها', { flush: true, actions: h('a', { href: '#/jobs?status=failed', class: 'btn sm ghost' }, 'همه') }, failBody)),
+    h('div', { class: 'stack', css: { marginTop: '16px' } }, healthCard(ctx)));
+
+  const loadBanner = () => GET('/alerts?status=firing&limit=5').then(s => ctx.alive && renderBanner(s)).catch(() => {});
+  const renderBanner = (s) => {
+    if (!s || !s.firing) { banner.className = 'hidden'; clear(banner); return; }
+    const worst = s.alerts.some(a => a.severity === 'critical') ? 'bad' : s.alerts.some(a => a.severity === 'warning') ? 'warn' : '';
+    banner.className = ['alert', 'banner', worst].filter(Boolean).join(' ');
+    replace(banner, icon('bell'),
+      h('div', { class: 'grow' }, h('b', null, `${fmtNum(s.firing)} هشدار فعال`),
+        h('div', { class: 'small' }, s.alerts.slice(0, 3).map(a => bidiText(a.title)).join(' · '), s.firing > 3 ? ' · …' : '')),
+      h('a', { href: '#/alerts', class: 'btn sm' }, 'مشاهده'));
+  };
 
   const renderChart = () => {
     if (chart) chart.dispose();
@@ -984,6 +1009,10 @@ async function pageDashboard(ctx) {
     live = await GET('/live');
     if (!ctx.alive) return;
     updateFailedBadge(live.jobs && live.jobs.failed);
+    if (live.alerts_firing !== state.alerts) {
+      updateAlertBadge(live.alerts_firing);
+      loadBanner();
+    }
     renderActive();
     renderKPIs();
   }, 1500);
@@ -999,6 +1028,7 @@ async function pageDashboard(ctx) {
     renderDisk();
     renderFails(f.jobs || []);
     renderKPIs();
+    loadBanner();
   }, 20000);
 }
 
@@ -1558,6 +1588,543 @@ async function pageAudit(ctx) {
     pager(data.total, offset, limit, (o) => { offset = o; refresh().catch(showError); }));
   };
   await refresh();
+}
+
+// ================================================================ alerts & health
+
+const MASK = '••••••••';
+const SEV = { critical: ['بحرانی', 'bad'], warning: ['هشدار', 'warn'], info: ['اطلاع', 'info'] };
+const SEV_ORDER = ['info', 'warning', 'critical'];
+const ALERT_STATUS = { firing: ['فعال', 'bad running'], resolved: ['برطرف شد', 'good'], event: ['رویداد', 'info'] };
+const RULE_FA = {
+  disk_low: 'کمبود فضای دیسک', job_failures: 'خطای پی‌درپی دانلودها', origin_down: 'قطع دسترسی به مبدأ',
+  queue_backlog: 'انباشت صف دانلود', cert_expiry: 'نزدیک شدن انقضای گواهی SSL', nginx_failed: 'خطای اعمال پیکربندی nginx',
+  daemon_start: 'راه‌اندازی سرویس', test: 'پیام آزمایشی',
+};
+const CH_TYPE = { telegram: 'تلگرام', email: 'ایمیل', webhook: 'وب‌هوک' };
+const DELIVERY_KIND = { firing: 'شروع هشدار', repeat: 'یادآوری', resolved: 'برطرف شد', event: 'رویداد', test: 'آزمایشی' };
+
+const ALERT_ERR_FA = [
+  [/destination changed: enter the token\/password\/secret again/, 'مقصد کانال تغییر کرده است؛ توکن/رمز/کلید را دوباره وارد کنید.'],
+  [/a valid bot token is required/, 'توکن ربات تلگرام لازم است.'],
+  [/chat id is required/, 'شناسهٔ چت لازم است (عددی مثل -1001234567890 یا ‎@channel).'],
+  [/id must be 1-32 lowercase letters/, 'شناسهٔ کانال: ۱ تا ۳۲ نویسهٔ کوچک لاتین، عدد، - یا _.'],
+  [/duplicate channel id/, 'شناسهٔ کانال تکراری است.'],
+  [/proxy must be an http/, 'پروکسی باید با http://، https:// یا socks5:// شروع شود.'],
+  [/smtp_host is required/, 'نام سرور SMTP لازم است (فقط نام میزبان).'],
+  [/from must be an e-mail address/, 'نشانی فرستنده باید یک ایمیل معتبر باشد.'],
+  [/to needs 1 to 20 addresses/, 'دست‌کم یک و حداکثر ۲۰ گیرنده لازم است.'],
+  [/invalid recipient/, 'نشانی گیرنده نامعتبر است.'],
+  [/username is required with a password/, 'همراه رمز SMTP، نام کاربری هم لازم است.'],
+  [/^url: must be an http/, 'نشانی وب‌هوک باید با http:// یا https:// شروع شود.'],
+  [/api_url: must be an http/, 'نشانی API تلگرام باید با http:// یا https:// شروع شود.'],
+  [/invalid header/, 'سربرگ HTTP نامعتبر است.'],
+  [/repeat_interval must be 0/, 'فاصلهٔ یادآوری باید 0 (هرگز) یا دست‌کم 5m باشد.'],
+  [/free_percent must be between/, 'درصد فضای آزاد باید بین ۰ و ۱۰۰ باشد.'],
+  [/quota_percent must be between/, 'درصد سهمیه باید بین ۱ و ۱۰۰۰ باشد.'],
+  [/job_failures needs/, 'خطای دانلودها: تعداد دست‌کم ۱ و بازهٔ زمانی دست‌کم 1m.'],
+  [/origin_down needs/, 'قطع مبدأ: تعداد ۱ تا ۱۰۰ و فاصلهٔ بررسی دست‌کم 10s.'],
+  [/origin_down.path must start with/, 'مسیر بررسی مبدأ باید با / شروع شود.'],
+  [/queue_backlog needs/, 'انباشت صف: تعداد دست‌کم ۱ و سن دست‌کم 1m.'],
+  [/cert_expiry.days must be between/, 'روزهای مانده به انقضا باید بین ۱ و ۹۰ باشد.'],
+  [/invalid duration/, 'مدت زمان نامعتبر است (نمونه: 30m، 6h، 2d).'],
+];
+
+// alertErrors turns the joined validation errors of the alerts API into a list.
+function alertErrors(msg) {
+  return String(msg || '').split('\n').filter(Boolean).map(line => {
+    for (const [re, fa] of ALERT_ERR_FA) if (re.test(line)) {
+      const ch = /^channel "([^"]+)"/.exec(line);
+      return (ch ? `کانال ${ltr(ch[1])}: ` : '') + fa;
+    }
+    return line;
+  });
+}
+
+function errorBox(el, err) {
+  el.className = 'alert bad';
+  const lines = alertErrors(err.message);
+  replace(el, lines.length > 1 ? h('ul', { class: 'err-list' }, lines.map(l => h('li', null, l))) : lines[0] || err.message);
+}
+
+function sevBadge(s) {
+  const [l, c] = SEV[s] || [s, ''];
+  return h('span', { class: ['badge', c] }, l);
+}
+
+function sevSelect(value, label) {
+  return h('select', { class: 'input sm', 'aria-label': label || 'شدت', value },
+    SEV_ORDER.map(s => h('option', { value: s, selected: s === value }, SEV[s][0])));
+}
+
+function alertStatusBadge(a) {
+  const [l, c] = ALERT_STATUS[a.status] || [a.status, ''];
+  return h('span', { class: ['badge', c] }, l);
+}
+
+// Sidebar badge with the number of firing alerts.
+function updateAlertBadge(n) {
+  state.alerts = n || 0;
+  const el = document.getElementById('nav-alerts');
+  if (!el) return;
+  el.textContent = fmtNum(state.alerts);
+  el.classList.toggle('hidden', !state.alerts);
+}
+
+function alertItem(a) {
+  return h('div', { class: ['alert-item', 'sev-' + a.severity] },
+    h('div', { class: 'alert-item-head' }, sevBadge(a.severity), h('b', null, bidiText(a.title)),
+      a.status !== 'firing' && alertStatusBadge(a)),
+    a.message && h('div', { class: 'msg' }, bidiText(a.message)),
+    h('div', { class: 'meta' },
+      h('span', null, RULE_FA[a.rule] || a.rule),
+      a.subject && h('span', { class: 'chip' }, a.subject),
+      h('span', null, 'از ', timeEl(a.started_at)),
+      h('span', null, a.notifications ? `${fmtNum(a.notifications)} اعلان ارسال شد` : 'هنوز اعلانی ارسال نشده'),
+      a.last_notified_at && h('span', null, 'آخرین اعلان ', timeEl(a.last_notified_at))));
+}
+
+// Origin probes and certificate expiry per mirror.
+function healthTable(list) {
+  return table([{ label: 'میرور' }, { label: 'مبدأ' }, { label: 'زمان پاسخ', cls: 'num' }, { label: 'آخرین بررسی' }, { label: 'گواهی SSL' }],
+    list.map(m => {
+      const p = m.probe, c = m.certificate;
+      let st;
+      if (!m.enabled) st = h('span', { class: 'badge' }, 'غیرفعال');
+      else if (!p) st = h('span', { class: 'badge' }, 'بررسی نشده');
+      else if (p.up) st = h('span', { class: 'badge good' }, 'در دسترس');
+      else st = h('span', { class: 'badge bad' }, p.consecutive_failures > 1 ? `خطا (${fmtNum(p.consecutive_failures)} بار پیاپی)` : 'خطا');
+      let cert;
+      if (!c) cert = h('span', { class: 'faint' }, 'بدون HTTPS');
+      else if (c.error) cert = [h('span', { class: 'badge warn' }, 'نامشخص'), h('span', { class: 'err-text' }, c.error)];
+      else {
+        const d = c.days_left;
+        const cls = d <= 7 ? 'bad' : d <= 21 ? 'warn' : 'good';
+        cert = [h('span', { class: ['badge', cls] }, d <= 0 ? 'منقضی شده' : `${fmtNum(d)} روز مانده`), ' ',
+          h('span', { class: 'faint small nowrap' }, new Date(c.not_after).toLocaleDateString('fa-IR', { dateStyle: 'medium' }))];
+      }
+      return h('tr', null,
+        h('td', null, h('b', null, m.id)),
+        h('td', null, st, h('span', { class: 'faint small ltr-block' }, p ? p.url : m.origin),
+          p && p.error && h('span', { class: 'err-text' }, p.error),
+          p && !p.up && p.down_since && h('span', { class: 'faint small' }, 'قطع از ', timeEl(p.down_since))),
+        h('td', { class: 'num' }, p && p.checked_at ? ltr(`${p.latency_ms} ms${p.http_status ? ' · ' + p.http_status : ''}`) : '—'),
+        h('td', null, p ? timeEl(p.checked_at) : '—'),
+        h('td', null, cert));
+    }), 'میروری تعریف نشده است.');
+}
+
+// healthCard polls /monitor and offers a "check now" button.
+function healthCard(ctx) {
+  const body = h('div', null, h('div', { class: 'empty' }, h('span', { class: 'spinner' })));
+  const checkBtn = btn('بررسی اکنون', { size: 'sm', icon: 'refresh', onclick: () => busy(checkBtn, async () => {
+    try {
+      const list = await POST('/monitor/check');
+      if (ctx.alive) replace(body, healthTable(list));
+      toast('بررسی مبدأها و گواهی‌ها انجام شد');
+    } catch (e) { showError(e); }
+  }) });
+  ctx.poll(async () => {
+    const list = await GET('/monitor');
+    if (ctx.alive) replace(body, healthTable(list));
+  }, 30000);
+  return card('سلامت مبدأها و گواهی‌ها', { flush: true, actions: checkBtn }, body);
+}
+
+async function pageAlerts(ctx) {
+  ctx.title('هشدارها');
+  const TABS = [['active', 'هشدارهای فعال'], ['history', 'تاریخچه'], ['channels', 'کانال‌های اعلان'], ['rules', 'قوانین']];
+  const tab = TABS.some(([k]) => k === ctx.query.get('tab')) ? ctx.query.get('tab') : 'active';
+  const statusLine = h('p');
+  const muteBox = h('div', { class: 'row' });
+  const tabCount = h('span', { class: 'count hidden' });
+  const body = h('div', { class: 'stack' });
+  replace(ctx.el,
+    h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'هشدارها'), statusLine), h('span', { class: 'spacer' }), muteBox),
+    h('div', { class: 'tabs', role: 'tablist' }, TABS.map(([k, l]) => h('button', {
+      type: 'button', role: 'tab', 'aria-selected': k === tab ? 'true' : 'false',
+      onclick: () => go('/alerts', k === 'active' ? null : { tab: k }),
+    }, l, k === 'active' && tabCount))),
+    body);
+
+  const mute = (d) => async (e) => busy(e.currentTarget, async () => {
+    try {
+      const r = await POST('/alerts/mute', { duration: d });
+      toast(r.muted_until ? 'اعلان‌ها تا ' + fmtDate(r.muted_until) + ' بی‌صدا شد' : 'اعلان‌ها دوباره فعال شد');
+      summary.now();
+    } catch (err) { showError(err); }
+  });
+
+  let firingList = null;
+  const renderHead = (s) => {
+    const muted = s.muted_until && new Date(s.muted_until) > new Date();
+    replace(statusLine,
+      s.firing ? `${fmtNum(s.firing)} هشدار فعال` : 'همه‌چیز عادی است',
+      ' · ', s.channels ? `${fmtNum(s.channels)} کانال اعلان` : 'هیچ کانال اعلانی تعریف نشده',
+      !s.notifications_enabled && [' · ', h('span', { class: 'badge warn' }, 'ارسال اعلان خاموش است')],
+      muted && [' · ', h('span', { class: 'badge warn' }, 'بی‌صدا تا ', fmtDate(s.muted_until))]);
+    replace(muteBox, muted
+      ? btn('لغو بی‌صدا', { icon: 'bell', onclick: mute('0') })
+      : h('div', { class: 'btn-group', role: 'group', 'aria-label': 'بی‌صدا کردن اعلان‌ها' },
+        h('span', { class: 'muted small group-label' }, icon('bellOff'), 'بی‌صدا:'),
+        btn('۱ ساعت', { size: 'sm', onclick: mute('1h') }),
+        btn('۶ ساعت', { size: 'sm', onclick: mute('6h') }),
+        btn('۲۴ ساعت', { size: 'sm', onclick: mute('24h') })));
+    tabCount.textContent = fmtNum(s.firing);
+    tabCount.classList.toggle('hidden', !s.firing);
+    updateAlertBadge(s.firing);
+    if (firingList) {
+      replace(firingList, s.alerts.length
+        ? s.alerts.map(alertItem)
+        : h('div', { class: 'empty' }, icon('check'), h('div', null, 'هیچ هشدار فعالی وجود ندارد.')));
+    }
+  };
+  const summary = ctx.poll(async () => {
+    const s = await GET('/alerts?status=firing&limit=100');
+    if (ctx.alive) renderHead(s);
+  }, 10000);
+
+  if (tab === 'active') {
+    firingList = h('div', { class: 'alert-list' }, h('div', { class: 'empty' }, h('span', { class: 'spinner' })));
+    append(body, [
+      card('هشدارهای فعال', { flush: true, sub: 'با برطرف شدن مشکل، هشدار خودکار بسته می‌شود' }, firingList),
+      healthCard(ctx),
+    ]);
+  } else if (tab === 'history') {
+    await alertHistory(ctx, body);
+  } else if (tab === 'channels') {
+    await alertChannels(ctx, body);
+  } else {
+    await alertRules(ctx, body);
+  }
+}
+
+async function alertHistory(ctx, body) {
+  const limit = 50;
+  let offset = parseInt(ctx.query.get('offset'), 10) || 0;
+  let status = ctx.query.get('status') || 'all';
+  const list = h('div');
+  const sel = h('select', { class: 'input sm', 'aria-label': 'وضعیت', onchange: () => { status = sel.value; offset = 0; load(); } },
+    [['all', 'همه'], ['firing', 'فعال'], ['resolved', 'برطرف‌شده'], ['event', 'رویدادها']].map(([v, l]) => h('option', { value: v, selected: v === status }, l)));
+  append(body, [card(null, { flush: true, toolbar: h('div', { class: 'toolbar' }, sel, h('span', { class: 'spacer' }),
+    btn('', { icon: 'refresh', size: 'sm', title: 'به‌روزرسانی', onclick: () => load() })) }, list)]);
+  const load = async () => {
+    setQuery({ tab: 'history', status: status === 'all' ? '' : status, offset: offset || '' });
+    try {
+      const r = await GET('/alerts' + qs({ status, limit, offset }));
+      if (!ctx.alive) return;
+      replace(list, table([{ label: 'وضعیت' }, { label: 'شدت' }, { label: 'هشدار' }, { label: 'شروع' }, { label: 'مدت' }, { label: 'اعلان', cls: 'num' }],
+        r.alerts.map(a => h('tr', null,
+          h('td', null, alertStatusBadge(a)),
+          h('td', null, sevBadge(a.severity)),
+          h('td', null, h('b', null, bidiText(a.title)), a.subject && [' ', h('span', { class: 'chip' }, a.subject)],
+            a.message && h('div', { class: 'msg small muted' }, bidiText(a.message))),
+          h('td', null, timeEl(a.started_at)),
+          h('td', { class: 'nowrap' }, a.status === 'event' ? '—'
+            : fmtSeconds(((a.resolved_at ? new Date(a.resolved_at) : new Date()) - new Date(a.started_at)) / 1000)),
+          h('td', { class: 'num' }, fmtNum(a.notifications)))),
+        'هشداری ثبت نشده است.'),
+      r.total > limit && pager(r.total, offset, limit, (o) => { offset = o; load(); }));
+    } catch (e) { showError(e); }
+  };
+  await load();
+}
+
+// ---- channels
+
+function channelDest(c) {
+  if (c.type === 'telegram') return c.chat_id;
+  if (c.type === 'email') return (c.to || []).join(', ');
+  if (c.type === 'webhook') { try { return new URL(c.url).host; } catch { return c.url; } }
+  return '';
+}
+
+async function alertChannels(ctx, body) {
+  let cfg = await GET('/alerts/config');
+  if (!ctx.alive) return;
+  const listBox = h('div');
+  const delBox = h('div');
+  const delSel = h('select', { class: 'input sm', 'aria-label': 'کانال', onchange: () => loadDeliveries() });
+  const warn = h('div', { class: 'hidden' });
+
+  const save = async (channels) => {
+    const next = Object.assign({}, cfg, { channels });
+    delete next.muted_until;
+    cfg = await api('PUT', '/alerts/config', next);
+    render();
+  };
+
+  const testChannel = (c) => (e) => busy(e.currentTarget, async () => {
+    try {
+      const r = await POST('/alerts/test', { channel_id: c.id });
+      if (r.ok) toast('پیام آزمایشی به «' + c.name + '» ارسال شد');
+      else toast('ارسال پیام آزمایشی ناموفق بود', { error: true, detail: (alertErrors(r.error)[0] || r.error) });
+      loadDeliveries();
+    } catch (err) { showError(err); }
+  });
+
+  const edit = async (c) => {
+    const res = await channelDialog(c, cfg.channels.filter(x => !c || x.id !== c.id).map(x => x.id), save, cfg.channels);
+    if (res) { toast(c ? 'کانال ذخیره شد' : 'کانال افزوده شد'); loadDeliveries(); }
+  };
+
+  const render = () => {
+    warn.className = cfg.enabled ? 'hidden' : 'alert warn';
+    warn.textContent = 'ارسال اعلان‌ها در تب «قوانین» خاموش است؛ هشدارها ثبت می‌شوند ولی پیامی ارسال نمی‌شود.';
+    replace(listBox, cfg.channels.length ? table(
+      [{ label: 'نام' }, { label: 'نوع' }, { label: 'مقصد' }, { label: 'حداقل شدت' }, { label: 'وضعیت' }, { label: '' }],
+      cfg.channels.map(c => h('tr', null,
+        h('td', null, h('b', null, c.name), ' ', h('span', { class: 'faint small ltr' }, c.id)),
+        h('td', null, CH_TYPE[c.type] || c.type),
+        h('td', { class: 'ltr' }, channelDest(c)),
+        h('td', null, sevBadge(c.min_severity), c.min_severity !== 'critical' && h('span', { class: 'faint small' }, ' و بالاتر')),
+        h('td', null, c.enabled ? h('span', { class: 'badge good' }, 'فعال') : h('span', { class: 'badge' }, 'غیرفعال')),
+        h('td', { class: 'actions' },
+          btn('ارسال آزمایشی', { size: 'sm', icon: 'send', onclick: testChannel(c) }),
+          btn('', { size: 'sm', kind: 'ghost', icon: 'edit', title: 'ویرایش', onclick: () => edit(c) }),
+          btn('', { size: 'sm', kind: 'ghost', icon: 'trash', title: 'حذف', onclick: async () => {
+            if (!await confirmDialog({ title: 'حذف کانال ' + c.name, danger: true, ok: 'حذف شود',
+              body: 'از این پس هیچ اعلانی به این کانال ارسال نمی‌شود.' })) return;
+            try { await save(cfg.channels.filter(x => x.id !== c.id)); toast('کانال حذف شد'); } catch (err) { showError(err); }
+          } }))))) : h('div', { class: 'empty' },
+      h('p', null, 'هنوز کانالی برای ارسال اعلان تعریف نشده است.'),
+      h('p', { class: 'faint small' }, 'هشدارها در هر حال ثبت و در همین صفحه نمایش داده می‌شوند؛ با افزودن کانال، به تلگرام، ایمیل یا وب‌هوک هم ارسال می‌شوند.'),
+      btn('افزودن کانال', { kind: 'primary', icon: 'plus', onclick: () => edit(null) })));
+    const cur = delSel.value;
+    replace(delSel, h('option', { value: '' }, 'همهٔ کانال‌ها'),
+      cfg.channels.map(c => h('option', { value: c.id, selected: c.id === cur }, c.name)));
+  };
+
+  const loadDeliveries = async () => {
+    try {
+      const list = await GET('/alerts/deliveries' + qs({ channel: delSel.value, limit: 100 }));
+      if (!ctx.alive) return;
+      replace(delBox, table([{ label: 'زمان' }, { label: 'کانال' }, { label: 'نوع' }, { label: 'عنوان' }, { label: 'نتیجه' }],
+        list.map(d => h('tr', null,
+          h('td', null, timeEl(d.at)),
+          h('td', null, d.channel_name || d.channel_id),
+          h('td', null, DELIVERY_KIND[d.kind] || d.kind),
+          h('td', null, bidiText(d.title)),
+          h('td', null, d.ok ? h('span', { class: 'badge good' }, 'ارسال شد') : h('span', { class: 'badge bad' }, 'ناموفق'),
+            d.attempts > 1 && h('span', { class: 'faint small' }, ` (${fmtNum(d.attempts)} تلاش)`),
+            d.error && h('span', { class: 'err-text' }, d.error)))),
+        'هنوز پیامی ارسال نشده است.'));
+    } catch (e) { showError(e); }
+  };
+
+  render();
+  append(body, [warn,
+    card('کانال‌های اعلان', { flush: true, sub: 'هر هشدار به همهٔ کانال‌های فعالی ارسال می‌شود که حداقل شدتشان را دارد',
+      actions: btn('افزودن کانال', { size: 'sm', icon: 'plus', kind: 'primary', onclick: () => edit(null) }) }, listBox),
+    card('پیام‌های ارسال‌شده', { flush: true, toolbar: h('div', { class: 'toolbar' }, delSel, h('span', { class: 'spacer' }),
+      btn('', { icon: 'refresh', size: 'sm', title: 'به‌روزرسانی', onclick: () => loadDeliveries() })) }, delBox)]);
+  await loadDeliveries();
+}
+
+// channelDialog edits one channel (c = null adds one). save(channels) stores
+// the whole list; the dialog stays open and shows the error if it fails.
+function channelDialog(c, otherIDs, save, all) {
+  const isNew = !c;
+  c = c || { id: '', name: '', type: 'telegram', enabled: true, min_severity: 'warning', smtp_tls: 'starttls' };
+  const inp = (value, attrs = {}) => h('input', Object.assign({ class: 'input ltr', value: value ?? '', spellcheck: 'false' }, attrs));
+  const secret = (value, label) => {
+    const stored = value === MASK;
+    return { stored, el: h('input', { class: 'input ltr', type: 'password', autocomplete: 'new-password', 'aria-label': label, spellcheck: 'false',
+      placeholder: stored ? 'ذخیره‌شده؛ برای تغییر مقدار جدید وارد کنید' : '' }) };
+  };
+  const suggestID = (type) => {
+    let i = 1;
+    while (otherIDs.includes(`${type}-${i}`)) i++;
+    return `${type}-${i}`;
+  };
+  const f = {
+    name: h('input', { class: 'input', value: c.name || '', maxlength: 64, placeholder: 'مثلاً گروه مدیران' }),
+    id: inp(c.id || suggestID(c.type), { disabled: !isNew, pattern: '[a-z0-9][a-z0-9_-]*', maxlength: 32 }),
+    type: h('select', { class: 'input', disabled: !isNew, value: c.type },
+      Object.entries(CH_TYPE).map(([k, l]) => h('option', { value: k, selected: k === c.type }, l))),
+    sev: sevSelect(c.min_severity || 'warning', 'حداقل شدت'),
+    enabled: h('input', { type: 'checkbox', checked: c.enabled }),
+    token: secret(c.bot_token, 'توکن ربات'),
+    chat: inp(c.chat_id, { placeholder: '-1001234567890' }),
+    apiURL: inp(c.api_url && c.api_url !== 'https://api.telegram.org' ? c.api_url : '', { placeholder: 'https://api.telegram.org' }),
+    proxy: inp(c.proxy, { placeholder: 'socks5://127.0.0.1:1080' }),
+    whProxy: inp(c.proxy, { placeholder: 'http://127.0.0.1:3128' }),
+    host: inp(c.smtp_host, { placeholder: 'smtp.example.com' }),
+    port: inp(c.smtp_port || '', { type: 'number', min: 1, max: 65535, placeholder: '587' }),
+    tls: h('select', { class: 'input', value: c.smtp_tls || 'starttls' },
+      [['starttls', 'STARTTLS (پورت 587)'], ['tls', 'TLS (پورت 465)'], ['none', 'بدون رمزنگاری (پورت 25)']].map(([v, l]) => h('option', { value: v, selected: v === (c.smtp_tls || 'starttls') }, l))),
+    user: inp(c.username, { autocomplete: 'off' }),
+    pass: secret(c.password, 'رمز SMTP'),
+    from: inp(c.from, { placeholder: 'livemirror@example.com' }),
+    to: inp((c.to || []).join(', '), { placeholder: 'admin@example.com, ops@example.com' }),
+    url: inp(c.url, { placeholder: 'https://hooks.example.com/livemirror' }),
+    wsecret: secret(c.secret, 'کلید امضا'),
+    headers: h('textarea', { class: 'input ltr', rows: 3, spellcheck: 'false', placeholder: 'Authorization: Bearer abc123' }),
+  };
+  f.headers.value = Object.entries(c.headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
+  if (isNew) f.type.addEventListener('change', () => { f.id.value = suggestID(f.type.value); sync(); });
+
+  const sections = {
+    telegram: h('div', { class: 'form-grid' },
+      field('توکن ربات', f.token.el, 'از ‎@BotFather بگیرید؛ ربات را به گروه/کانال اضافه کنید.'),
+      field('شناسهٔ چت', f.chat, 'شناسهٔ عددی گروه/کاربر یا ‎@نام‌کانال.'),
+      field('نشانی API (اختیاری)', f.apiURL, 'برای سرورهایی که به api.telegram.org دسترسی ندارند، نشانی یک واسط (relay) را وارد کنید.'),
+      field('پروکسی (اختیاری)', f.proxy, 'http://، https:// یا socks5://')),
+    email: h('div', { class: 'form-grid' },
+      field('سرور SMTP', f.host),
+      field('پورت', f.port, 'خالی = پیش‌فرض نوع اتصال.'),
+      field('نوع اتصال', f.tls),
+      field('نام کاربری', f.user),
+      field('رمز عبور', f.pass.el),
+      field('فرستنده', f.from),
+      field('گیرندگان', f.to, 'با ویرگول جدا کنید.', { full: true })),
+    webhook: h('div', { class: 'form-grid' },
+      field('نشانی (URL)', f.url, 'یک درخواست POST با بدنهٔ JSON ارسال می‌شود.', { full: true }),
+      field('کلید امضا (اختیاری)', f.wsecret.el, 'سربرگ X-LiveMirror-Signature = HMAC-SHA256 روی «timestamp.body».'),
+      field('پروکسی (اختیاری)', f.whProxy),
+      field('سربرگ‌های اضافه', f.headers, 'هر خط: Name: value', { full: true })),
+  };
+  const sync = () => {
+    for (const [k, el] of Object.entries(sections)) el.classList.toggle('hidden', k !== f.type.value);
+  };
+  sync();
+
+  const msg = h('div', { class: 'hidden', role: 'alert' });
+  const collect = () => {
+    const type = f.type.value;
+    const sec = (s) => s.el.value === '' && s.stored ? MASK : s.el.value.trim();
+    const out = { id: f.id.value.trim(), name: f.name.value.trim(), type, enabled: f.enabled.checked, min_severity: f.sev.value };
+    if (type === 'telegram') Object.assign(out, { bot_token: sec(f.token), chat_id: f.chat.value.trim(), api_url: f.apiURL.value.trim(), proxy: f.proxy.value.trim() });
+    if (type === 'email') Object.assign(out, { smtp_host: f.host.value.trim(), smtp_port: parseInt(f.port.value, 10) || 0, smtp_tls: f.tls.value,
+      username: f.user.value.trim(), password: sec(f.pass), from: f.from.value.trim(), to: f.to.value.split(/[\s,;]+/).filter(Boolean) });
+    if (type === 'webhook') {
+      const headers = {};
+      for (const line of f.headers.value.split('\n')) {
+        const i = line.indexOf(':');
+        if (i > 0) headers[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+      }
+      Object.assign(out, { url: f.url.value.trim(), secret: sec(f.wsecret), proxy: f.whProxy.value.trim(), headers });
+    }
+    return out;
+  };
+
+  return dialog({ title: isNew ? 'افزودن کانال اعلان' : 'ویرایش کانال ' + c.name, wide: true, body: [
+    h('div', { class: 'form-grid' },
+      field('نام', f.name),
+      field('شناسه', f.id, isNew ? 'برای CLI: livemirror alerts test <شناسه>' : 'قابل تغییر نیست.'),
+      field('نوع', f.type),
+      field('حداقل شدت برای ارسال', f.sev),
+      h('div', { class: 'full' }, h('label', { class: 'check' }, f.enabled, 'کانال فعال باشد'))),
+    h('div', { class: 'section-title sep' }, 'تنظیمات اتصال'),
+    Object.values(sections),
+    !isNew && h('p', { class: 'faint small' }, 'مقادیر محرمانه نمایش داده نمی‌شوند. اگر مقصد (سرور، نشانی یا پروکسی) را تغییر دهید، باید آن‌ها را دوباره وارد کنید.'),
+    msg,
+  ], actions: (close) => {
+    const saveBtn = btn('ذخیره', { kind: 'primary', icon: 'check', onclick: () => busy(saveBtn, async () => {
+      msg.className = 'hidden';
+      const ch = collect();
+      const list = isNew ? [...all, ch] : all.map(x => x.id === c.id ? ch : x);
+      try { await save(list); close(true); } catch (err) { errorBox(msg, err); }
+    }) });
+    const testBtn = btn('ارسال آزمایشی', { icon: 'send', onclick: () => busy(testBtn, async () => {
+      msg.className = 'hidden';
+      try {
+        const r = await POST('/alerts/test', { channel: collect() });
+        if (r.ok) { msg.className = 'alert good'; msg.textContent = 'پیام آزمایشی ارسال شد. (تنظیمات هنوز ذخیره نشده است.)'; }
+        else errorBox(msg, new Error(r.error));
+      } catch (err) { errorBox(msg, err); }
+    }) });
+    return [saveBtn, testBtn, btn('انصراف', { onclick: () => close(false) })];
+  } });
+}
+
+// ---- rules
+
+async function alertRules(ctx, body) {
+  const cfg = await GET('/alerts/config');
+  if (!ctx.alive) return;
+  const R = cfg.rules;
+  const num = (v, attrs = {}) => h('input', Object.assign({ class: 'input ltr sm', type: 'number', value: v }, attrs));
+  const txt = (v, attrs = {}) => h('input', Object.assign({ class: 'input ltr sm', value: v ?? '', spellcheck: 'false' }, attrs));
+  const g = {
+    enabled: h('input', { type: 'checkbox', checked: cfg.enabled }),
+    repeat: txt(cfg.repeat_interval, { placeholder: '6h' }),
+    resolved: h('input', { type: 'checkbox', checked: cfg.send_resolved }),
+  };
+  const ruleCtl = {};
+  const block = (name, desc, ...params) => {
+    const r = R[name];
+    const en = h('input', { type: 'checkbox', checked: r.enabled, 'aria-label': 'فعال' });
+    const sev = sevSelect(r.severity);
+    ruleCtl[name] = { en, sev };
+    const paramsBox = params.length ? h('div', { class: 'form-grid compact' }, params) : null;
+    const sync = () => { if (paramsBox) paramsBox.classList.toggle('dim', !en.checked); sev.disabled = !en.checked; };
+    en.addEventListener('change', sync);
+    sync();
+    return h('div', { class: 'rule-block' },
+      h('div', { class: 'rule-block-head' }, h('label', { class: 'check' }, en, h('b', null, RULE_FA[name])),
+        h('span', { class: 'spacer' }), h('span', { class: 'faint small' }, 'شدت:'), sev),
+      h('p', null, desc), paramsBox);
+  };
+  const p = {
+    free: num(R.disk_low.free_percent, { min: 1, max: 99, step: 'any' }),
+    quota: num(R.disk_low.quota_percent, { min: 1, max: 1000, step: 'any' }),
+    failCount: num(R.job_failures.count, { min: 1 }),
+    failWindow: txt(R.job_failures.window, { placeholder: '15m' }),
+    downFailures: num(R.origin_down.failures, { min: 1, max: 100 }),
+    downInterval: txt(R.origin_down.interval, { placeholder: '1m' }),
+    downPath: txt(R.origin_down.path, { placeholder: '/' }),
+    backlogCount: num(R.queue_backlog.count, { min: 1 }),
+    backlogAge: txt(R.queue_backlog.age, { placeholder: '30m' }),
+    certDays: num(R.cert_expiry.days, { min: 1, max: 90 }),
+  };
+  const msg = h('div', { class: 'hidden', role: 'alert' });
+  const saveBtn = btn('ذخیرهٔ تنظیمات', { kind: 'primary', icon: 'check', type: 'submit' });
+  const form = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => {
+    e.preventDefault();
+    msg.className = 'hidden';
+    const rules = {};
+    for (const [name, c] of Object.entries(ruleCtl)) rules[name] = Object.assign({}, R[name], { enabled: c.en.checked, severity: c.sev.value });
+    const n = (el) => Number(el.value);
+    Object.assign(rules.disk_low, { free_percent: n(p.free), quota_percent: n(p.quota) });
+    Object.assign(rules.job_failures, { count: n(p.failCount), window: p.failWindow.value.trim() });
+    Object.assign(rules.origin_down, { failures: n(p.downFailures), interval: p.downInterval.value.trim(), path: p.downPath.value.trim() || '/' });
+    Object.assign(rules.queue_backlog, { count: n(p.backlogCount), age: p.backlogAge.value.trim() });
+    Object.assign(rules.cert_expiry, { days: n(p.certDays) });
+    const next = Object.assign({}, cfg, { enabled: g.enabled.checked, repeat_interval: g.repeat.value.trim() || '0',
+      send_resolved: g.resolved.checked, rules });
+    delete next.muted_until;
+    busy(saveBtn, async () => {
+      try {
+        await api('PUT', '/alerts/config', next);
+        toast('تنظیمات هشدار ذخیره شد');
+        msg.className = 'hidden';
+      } catch (err) { errorBox(msg, err); }
+    });
+  } },
+  card('تنظیمات کلی', {},
+    h('div', { class: 'form-grid' },
+      h('div', { class: 'full' }, h('label', { class: 'check' }, g.enabled, 'ارسال اعلان به کانال‌ها فعال باشد'),
+        h('div', { class: 'hint faint small' }, 'هشدارها در هر حال ارزیابی و در پنل ثبت می‌شوند.')),
+      field('یادآوری هشدار ادامه‌دار هر', g.repeat, 'اگر مشکل برطرف نشود، پس از این مدت دوباره اعلان ارسال می‌شود (0 = هرگز؛ حداقل 5m).'),
+      h('div', { class: 'align-end' }, h('label', { class: 'check' }, g.resolved, 'اعلان «برطرف شد» هم ارسال شود')))),
+  card('قوانین', { sub: 'هر قانون با شدت خودش به کانال‌هایی ارسال می‌شود که آن شدت را می‌پذیرند' },
+    h('div', { class: 'stack' },
+      block('disk_low', 'فضای آزاد فایل‌سیستم میرور کم شود یا مصرف از سهمیهٔ تعیین‌شده بگذرد.',
+        field('فضای آزاد کمتر از (٪)', p.free), field('مصرف سهمیه دست‌کم (٪)', p.quota)),
+      block('job_failures', 'تعداد دانلودهای ناموفق یک میرور در بازهٔ زمانی از حد بگذرد.',
+        field('تعداد خطا', p.failCount), field('در بازهٔ', p.failWindow)),
+      block('origin_down', 'درخواست HEAD به مبدأ پیاپی ناموفق شود (خطای شبکه یا کد 5xx).',
+        field('تعداد خطای پیاپی', p.downFailures), field('فاصلهٔ بررسی', p.downInterval), field('مسیر بررسی', p.downPath)),
+      block('queue_backlog', 'تعداد کارهای منتظر در صف یا مدت انتظار قدیمی‌ترین آن‌ها از حد بگذرد.',
+        field('تعداد کار در صف', p.backlogCount), field('یا انتظار بیش از', p.backlogAge)),
+      block('cert_expiry', 'تا انقضای گواهی HTTPS یک میرور کمتر از این تعداد روز مانده باشد.',
+        field('روز مانده به انقضا', p.certDays)),
+      block('nginx_failed', 'آزمون یا بارگذاری پیکربندی nginx شکست بخورد (پیکربندی قبلی بازگردانده می‌شود).'),
+      block('daemon_start', 'سرویس LiveMirror (دوباره) راه‌اندازی شود؛ برای آگاهی از ری‌استارت‌های ناخواسته.'))),
+  msg,
+  h('div', { class: 'form-actions' }, saveBtn));
+  append(body, [form]);
 }
 
 // ================================================================ settings

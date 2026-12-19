@@ -93,6 +93,7 @@ type Manager struct {
 	wg       sync.WaitGroup // downloads
 	loops    sync.WaitGroup // maintenance goroutines
 	counters Counters
+	byMirror sync.Map // mirror id -> *Counters (for metrics)
 }
 
 type Counters struct {
@@ -187,6 +188,25 @@ func New(cfg Config, st *store.Store, f *fetcher.Fetcher, log *slog.Logger) *Man
 }
 
 func (m *Manager) Counters() *Counters { return &m.counters }
+
+// mc returns the per-mirror counters, creating them on first use.
+func (m *Manager) mc(id string) *Counters {
+	if v, ok := m.byMirror.Load(id); ok {
+		return v.(*Counters)
+	}
+	v, _ := m.byMirror.LoadOrStore(id, &Counters{})
+	return v.(*Counters)
+}
+
+// MirrorCounters returns the counters of every mirror seen since start.
+func (m *Manager) MirrorCounters() map[string]*Counters {
+	out := map[string]*Counters{}
+	m.byMirror.Range(func(k, v any) bool {
+		out[k.(string)] = v.(*Counters)
+		return true
+	})
+	return out
+}
 
 // ReloadMirrors refreshes the in-memory mirror cache from the database and
 // stops downloads of mirrors that were removed or disabled.
@@ -356,6 +376,7 @@ func (m *Manager) Enqueue(ctx context.Context, mirrorID, rawPath string, o Enque
 	}
 	if out == store.OutcomeCreated || out == store.OutcomeRequeued {
 		m.counters.Enqueued.Add(1)
+		m.mc(mirrorID).Enqueued.Add(1)
 		m.log.Info("queued", "mirror", mirrorID, "path", p, "reason", o.Reason, "outcome", out)
 		m.kick()
 	}
@@ -588,6 +609,7 @@ func (m *Manager) process(ctx context.Context, a *active) {
 				os.Remove(meta)
 				_ = m.st.MarkFailed(db, job.ID, errCancelled.Error(), 0)
 				m.counters.Cancelled.Add(1)
+				m.mc(job.MirrorID).Cancelled.Add(1)
 				log.Info("download cancelled by admin")
 				return
 			}
@@ -603,12 +625,14 @@ func (m *Manager) process(ctx context.Context, a *active) {
 		if perm || job.Attempts >= m.cfg.MaxAttempts {
 			_ = m.st.MarkFailed(db, job.ID, err.Error(), status)
 			m.counters.Failed.Add(1)
+			m.mc(job.MirrorID).Failed.Add(1)
 			log.Warn("download failed", "err", err, "permanent", perm)
 			return
 		}
 		delay := retryDelays[min(job.Attempts, len(retryDelays))-1]
 		_ = m.st.MarkRetry(db, job.ID, err.Error(), status, time.Now().Add(delay))
 		m.counters.Retried.Add(1)
+		m.mc(job.MirrorID).Retried.Add(1)
 		log.Warn("download failed, will retry", "err", err, "retry_in", delay.String())
 		return
 	}
@@ -619,6 +643,8 @@ func (m *Manager) process(ctx context.Context, a *active) {
 	}
 	m.counters.Completed.Add(1)
 	m.counters.BytesFetched.Add(res.Size)
+	m.mc(job.MirrorID).Completed.Add(1)
+	m.mc(job.MirrorID).BytesFetched.Add(res.Size)
 	log.Info("download completed", "bytes", res.Size, "sha256", res.SHA256, "resumed", res.Resumed,
 		"replaced", refresh && existing > 0, "seconds", time.Since(a.started).Round(time.Millisecond).Seconds())
 }

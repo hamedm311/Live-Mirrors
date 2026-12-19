@@ -3,6 +3,8 @@
 package api
 
 import (
+	"livemirror/internal/alerts"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"livemirror/internal/model"
+	"livemirror/internal/monitor"
 	"livemirror/internal/nginxconf"
 	"livemirror/internal/pathutil"
 	"livemirror/internal/queue"
@@ -32,6 +35,9 @@ type Deps struct {
 	// CertHelper issues/inspects Let's Encrypt certificates (see deploy/livemirror-cert).
 	CertHelper []string
 	CertEmail  string
+	// Alerts and Monitor are optional (nil in tests).
+	Alerts  *alerts.Engine
+	Monitor *monitor.Monitor
 }
 
 type Server struct {
@@ -73,6 +79,18 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/traffic", s.traffic)
 	mux.HandleFunc("GET /api/v1/mirrors/{id}/certificate", s.certificateInfo)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/certificate", s.issueCertificate)
+	if s.Alerts != nil {
+		mux.HandleFunc("GET /api/v1/alerts", s.listAlerts)
+		mux.HandleFunc("GET /api/v1/alerts/config", s.alertConfig)
+		mux.HandleFunc("PUT /api/v1/alerts/config", s.updateAlertConfig)
+		mux.HandleFunc("POST /api/v1/alerts/test", s.testAlertChannel)
+		mux.HandleFunc("POST /api/v1/alerts/mute", s.muteAlerts)
+		mux.HandleFunc("GET /api/v1/alerts/deliveries", s.listDeliveries)
+	}
+	if s.Monitor != nil {
+		mux.HandleFunc("GET /api/v1/monitor", s.monitorStatus)
+		mux.HandleFunc("POST /api/v1/monitor/check", s.monitorCheck)
+	}
 }
 
 // Middleware recovers panics and bounds request bodies.

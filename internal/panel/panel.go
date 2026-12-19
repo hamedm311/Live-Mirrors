@@ -63,6 +63,7 @@ type Config struct {
 	IdleTimeout time.Duration
 	StateDir    string         // where the self-signed certificate is kept
 	Info        map[string]any // static facts for the system page
+	Alerts      interface{ FiringCount() int }
 }
 
 type Server struct {
@@ -441,7 +442,7 @@ func (s *Server) audited(next http.HandlerFunc) http.HandlerFunc {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		rec := &statusRecorder{ResponseWriter: w, code: 200}
 		next(rec, r)
-		detail := string(body)
+		detail := redactSecrets(body)
 		if len(detail) > 2000 {
 			detail = detail[:2000] + "…"
 		}
@@ -454,6 +455,41 @@ func (s *Server) audited(next http.HandlerFunc) http.HandlerFunc {
 		path := strings.TrimPrefix(r.URL.Path, "/api/v1/")
 		s.auditLog(r, r.Method+" "+path, path, detail, rec.code < 400)
 	}
+}
+
+// redactSecrets hides credentials (alert channel tokens, SMTP passwords...)
+// before a request body is written to the audit log.
+func redactSecrets(body []byte) string {
+	var v any
+	if len(body) == 0 || json.Unmarshal(body, &v) != nil {
+		return string(body)
+	}
+	var walk func(any) any
+	walk = func(x any) any {
+		switch t := x.(type) {
+		case map[string]any:
+			for k, val := range t {
+				switch strings.ToLower(k) {
+				case "password", "bot_token", "secret", "token", "new", "current":
+					if s, ok := val.(string); ok && s != "" {
+						t[k] = "***"
+						continue
+					}
+				}
+				t[k] = walk(val)
+			}
+		case []any:
+			for i := range t {
+				t[i] = walk(t[i])
+			}
+		}
+		return x
+	}
+	b, err := json.Marshal(walk(v))
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // ---------------------------------------------------------------- login
@@ -800,7 +836,15 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		"active":         s.q.Active(),
 		"counters":       s.q.Counters().Snapshot(),
 		"jobs":           counts,
+		"alerts_firing":  s.firingAlerts(),
 	})
+}
+
+func (s *Server) firingAlerts() int {
+	if s.cfg.Alerts == nil {
+		return 0
+	}
+	return s.cfg.Alerts.FiringCount()
 }
 
 func (s *Server) logs(w http.ResponseWriter, r *http.Request) {

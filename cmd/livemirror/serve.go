@@ -14,10 +14,13 @@ import (
 	"syscall"
 	"time"
 
+	"livemirror/internal/alerts"
 	"livemirror/internal/api"
 	"livemirror/internal/config"
 	"livemirror/internal/fetcher"
 	"livemirror/internal/logring"
+	"livemirror/internal/metrics"
+	"livemirror/internal/monitor"
 	"livemirror/internal/nginxconf"
 	"livemirror/internal/notify"
 	"livemirror/internal/panel"
@@ -97,6 +100,20 @@ func cmdServe(g globals, args []string) error {
 	}
 	applier := nginxconf.NewApplier(ngx)
 
+	host, _ := os.Hostname()
+	eng, err := alerts.New(ctx, st, log, host)
+	if err != nil {
+		return fmt.Errorf("alerts: %w", err)
+	}
+	applier.OnFailure = func(stage, output string) {
+		if len(output) > 1500 {
+			output = output[:1500] + "…"
+		}
+		eng.Event(context.WithoutCancel(ctx), alerts.RuleNginxFailed, "", "اعمال پیکربندی nginx ناموفق بود",
+			fmt.Sprintf("مرحله‌ی %s ناموفق بود و پیکربندی قبلی بازگردانده شد. سایت‌ها با پیکربندی قبلی کار می‌کنند.\n\n%s", stage, output))
+	}
+	mon := monitor.New(st, q, eng, cfg.Certs.Helper, log)
+
 	// The notify socket must exist before nginx serves misses.
 	nl, err := notify.Listen(cfg.NotifySocket, cfg.NotifySocketGroup, log)
 	if err != nil {
@@ -116,7 +133,7 @@ func cmdServe(g globals, args []string) error {
 	}
 
 	srv := api.New(api.Deps{Store: st, Queue: q, Applier: applier, Nginx: ngx, Version: version, Log: log,
-		CertHelper: cfg.Certs.Helper, CertEmail: cfg.Certs.Email})
+		CertHelper: cfg.Certs.Helper, CertEmail: cfg.Certs.Email, Alerts: eng, Monitor: mon})
 	pnl, err := panel.New(panel.Config{
 		Listen:      cfg.Panel.Listen,
 		TLS:         cfg.Panel.TLS,
@@ -142,7 +159,9 @@ func cmdServe(g globals, args []string) error {
 			"session_ttl":    cfg.Panel.SessionTTL.String(),
 			"idle_timeout":   cfg.Panel.IdleTimeout.String(),
 			"revalidate_wks": cfg.Queue.RevalidateWorkers,
+			"metrics_listen": cfg.Metrics.Listen,
 		},
+		Alerts: eng,
 	}, st, srv, q, ring, log, version)
 	if err != nil {
 		return err
@@ -170,6 +189,32 @@ func cmdServe(g globals, args []string) error {
 		}
 	}()
 
+	if urls := pnl.URLs(); cfg.Panel.Listen != "" && len(urls) > 0 {
+		eng.PanelURL = urls[0]
+	}
+	go eng.Run(ctx)
+	go mon.Run(ctx)
+
+	var ms *http.Server
+	if cfg.Metrics.Listen != "" {
+		h, err := metrics.Handler(metrics.Source{Version: version, Started: time.Now(), Store: st, Queue: q,
+			Monitor: mon, Alerts: eng}, metrics.Config{Token: cfg.Metrics.Token, Allow: cfg.Metrics.Allow}, log)
+		if err != nil {
+			return err
+		}
+		mln, err := net.Listen("tcp", cfg.Metrics.Listen)
+		if err != nil {
+			return fmt.Errorf("metrics listener: %w", err)
+		}
+		ms = &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			if err := ms.Serve(mln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error("metrics server", "err", err)
+			}
+		}()
+		log.Info("prometheus metrics listening", "addr", cfg.Metrics.Listen, "token", cfg.Metrics.Token != "")
+	}
+
 	if cfg.Panel.Listen != "" {
 		go func() {
 			if err := pnl.ListenAndServe(ctx); err != nil {
@@ -180,11 +225,19 @@ func cmdServe(g globals, args []string) error {
 
 	log.Info("livemirror started", "version", version, "workers", cfg.Queue.Workers,
 		"notify_socket", cfg.NotifySocket, "admin_socket", cfg.AdminSocket)
+	if mirrors, err := st.ListMirrors(ctx); err == nil {
+		eng.Event(ctx, alerts.RuleDaemonStart, "", "سرویس LiveMirror راه‌اندازی شد",
+			fmt.Sprintf("نسخه‌ی %s روی %s با %d میرور اجرا شد. اگر این راه‌اندازی برنامه‌ریزی‌نشده است، "+
+				"لاگ را بررسی کنید: journalctl -u livemirror", version, host, len(mirrors)))
+	}
 	q.Run(ctx) // blocks until SIGINT/SIGTERM
 
 	shCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = hs.Shutdown(shCtx)
+	if ms != nil {
+		_ = ms.Shutdown(shCtx)
+	}
 	os.Remove(cfg.AdminSocket)
 	log.Info("livemirror stopped")
 	return nil

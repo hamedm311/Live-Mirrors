@@ -27,6 +27,9 @@ func (m *Manager) trafficLocked(mirrorID string) *store.TrafficDelta {
 func (m *Manager) recordHit(mirrorID, uri string, bytes int64) {
 	m.counters.Hits.Add(1)
 	m.counters.HitBytes.Add(bytes)
+	mc := m.mc(mirrorID)
+	mc.Hits.Add(1)
+	mc.HitBytes.Add(bytes)
 	now := time.Now()
 	m.accessMu.Lock()
 	defer m.accessMu.Unlock()
@@ -52,6 +55,9 @@ func (m *Manager) recordHit(mirrorID, uri string, bytes int64) {
 func (m *Manager) recordMiss(mirrorID string, bytes int64) {
 	m.counters.Misses.Add(1)
 	m.counters.MissBytes.Add(bytes)
+	mc := m.mc(mirrorID)
+	mc.Misses.Add(1)
+	mc.MissBytes.Add(bytes)
 	m.accessMu.Lock()
 	t := m.trafficLocked(mirrorID)
 	t.Misses++

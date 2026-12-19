@@ -46,6 +46,10 @@ func runCLI(g globals, args []string) error {
 		return cmdPanel(g, c, args[1:])
 	case "nginx":
 		return cmdNginx(g, c, args[1:])
+	case "alerts", "alert":
+		return cmdAlerts(g, c, args[1:])
+	case "health":
+		return cmdHealth(g, c, args[1:])
 	}
 	return fmt.Errorf("unknown command %q (see livemirror help)", args[0])
 }
@@ -526,8 +530,9 @@ func (r *ruleFlags) Set(v string) error {
 
 func truncate(s string, n int) string {
 	s = strings.ReplaceAll(s, "\n", " ")
-	if len(s) <= n {
+	r := []rune(s)
+	if len(r) <= n {
 		return s
 	}
-	return s[:n-1] + "…"
+	return string(r[:n-1]) + "…"
 }

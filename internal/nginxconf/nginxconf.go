@@ -306,6 +306,9 @@ func (e *ApplyError) Error() string {
 type Applier struct {
 	s  Settings
 	mu sync.Mutex
+	// OnFailure, when set, is called after a failed nginx test or reload
+	// (the previous configuration has already been restored).
+	OnFailure func(stage, output string)
 }
 
 func NewApplier(s Settings) *Applier { return &Applier{s: s} }
@@ -313,6 +316,15 @@ func NewApplier(s Settings) *Applier { return &Applier{s: s} }
 // Apply makes SitesDir contain exactly files and reloads nginx. Without
 // force, nothing happens when the files are already identical.
 func (a *Applier) Apply(ctx context.Context, files map[string][]byte, force bool) (*ApplyResult, error) {
+	res, err := a.apply(ctx, files, force)
+	var ae *ApplyError
+	if errors.As(err, &ae) && a.OnFailure != nil {
+		a.OnFailure(ae.Stage, ae.Output)
+	}
+	return res, err
+}
+
+func (a *Applier) apply(ctx context.Context, files map[string][]byte, force bool) (*ApplyResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 

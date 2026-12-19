@@ -1,59 +1,20 @@
 package api
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
-	"os/exec"
-	"strings"
 	"time"
+
+	"livemirror/internal/certs"
 )
 
 // CertInfo is what the certificate helper reports.
-type CertInfo struct {
-	Cert     string    `json:"cert"`
-	Key      string    `json:"key"`
-	NotAfter time.Time `json:"not_after"`
-	DaysLeft int       `json:"days_left"`
-	InUse    bool      `json:"in_use"` // configured on the mirror
-}
+type CertInfo = certs.Info
 
 func (s *Server) runCertHelper(ctx context.Context, args ...string) (*CertInfo, string, error) {
-	if len(s.CertHelper) == 0 {
-		return nil, "", errors.New("certificate helper is not configured")
-	}
-	argv := append(append([]string{}, s.CertHelper...), args...)
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	out, err := cmd.CombinedOutput()
-	text := strings.TrimSpace(string(out))
-	if err != nil {
-		return nil, text, err
-	}
-	info := &CertInfo{}
-	sc := bufio.NewScanner(strings.NewReader(text))
-	for sc.Scan() {
-		k, v, ok := strings.Cut(sc.Text(), "=")
-		if !ok {
-			continue
-		}
-		switch k {
-		case "cert":
-			info.Cert = v
-		case "key":
-			info.Key = v
-		case "not_after":
-			if t, err := time.Parse("Jan _2 15:04:05 2006 MST", v); err == nil {
-				info.NotAfter = t
-				info.DaysLeft = int(time.Until(t).Hours() / 24)
-			}
-		}
-	}
-	if info.Cert == "" || info.Key == "" {
-		return nil, text, errors.New("helper did not report certificate paths")
-	}
-	return info, text, nil
+	return certs.Helper(s.CertHelper).Run(ctx, args...)
 }
 
 func (s *Server) certificateInfo(w http.ResponseWriter, r *http.Request) {

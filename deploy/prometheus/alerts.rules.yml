@@ -1,0 +1,53 @@
+# Example Prometheus alerting rules for LiveMirror. The daemon has its own
+# alert engine (panel → هشدارها); these rules are for sites that already
+# route alerts through Alertmanager.
+groups:
+  - name: livemirror
+    rules:
+      - alert: LiveMirrorDown
+        expr: up{job="livemirror"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "LiveMirror daemon on {{ $labels.instance }} is not answering"
+
+      - alert: LiveMirrorOriginDown
+        expr: livemirror_origin_up == 0
+        for: 3m
+        labels: { severity: critical }
+        annotations:
+          summary: "Origin of mirror {{ $labels.mirror }} is unreachable"
+
+      - alert: LiveMirrorDiskLow
+        expr: livemirror_filesystem_free_bytes / livemirror_filesystem_size_bytes < 0.10
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "Mirror {{ $labels.mirror }}: less than 10% free disk space"
+
+      - alert: LiveMirrorQuotaFull
+        expr: livemirror_disk_quota_bytes > 0 and livemirror_files_bytes / livemirror_disk_quota_bytes > 0.95
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Mirror {{ $labels.mirror }} uses more than 95% of its quota"
+
+      - alert: LiveMirrorDownloadFailures
+        expr: increase(livemirror_downloads_total{result="failed"}[15m]) >= 5
+        labels: { severity: warning }
+        annotations:
+          summary: "Mirror {{ $labels.mirror }}: {{ $value | humanize }} failed downloads in 15m"
+
+      - alert: LiveMirrorQueueBacklog
+        expr: livemirror_jobs{status="queued"} > 500
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: "Mirror {{ $labels.mirror }}: {{ $value | humanize }} jobs waiting"
+
+      - alert: LiveMirrorCertExpiring
+        expr: livemirror_certificate_expiry_timestamp_seconds - time() < 14 * 86400
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "TLS certificate of mirror {{ $labels.mirror }} expires in {{ $value | humanizeDuration }}"

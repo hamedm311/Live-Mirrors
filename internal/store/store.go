@@ -27,7 +27,10 @@ type Store struct{ db *sql.DB }
 
 func Open(ctx context.Context, path string) (*Store, error) {
 	dsn := "file:" + path +
-		"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
+		"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)" +
+		// Deleted rows are overwritten with zeros: old copies of alert channel
+		// secrets must not linger in free pages.
+		"&_pragma=secure_delete(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -39,6 +42,14 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err := s.migrate(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
+	}
+	// Databases created before secure_delete may still hold deleted data in
+	// free pages: rebuild them once.
+	if _, done, err := s.GetSetting(ctx, "maintenance.secure_vacuum"); err == nil && !done {
+		if _, err := db.ExecContext(ctx, "VACUUM"); err == nil {
+			_, _ = db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+			_ = s.SetSetting(ctx, "maintenance.secure_vacuum", "1")
+		}
 	}
 	_ = os.Chmod(path, 0o640)
 	return s, nil
@@ -137,6 +148,36 @@ var migrations = [][]string{
 			ok     INTEGER NOT NULL DEFAULT 1
 		)`,
 		`CREATE INDEX audit_at ON audit_log (at)`,
+	},
+	{ // 4: monitoring and alerts
+		`CREATE TABLE alerts (
+			id               INTEGER PRIMARY KEY AUTOINCREMENT,
+			rule             TEXT NOT NULL,
+			subject          TEXT NOT NULL DEFAULT '',
+			severity         TEXT NOT NULL,
+			status           TEXT NOT NULL,
+			title            TEXT NOT NULL DEFAULT '',
+			message          TEXT NOT NULL DEFAULT '',
+			started_at       INTEGER NOT NULL,
+			updated_at       INTEGER NOT NULL,
+			resolved_at      INTEGER NOT NULL DEFAULT 0,
+			last_notified_at INTEGER NOT NULL DEFAULT 0,
+			notifications    INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE UNIQUE INDEX alerts_firing ON alerts (rule, subject) WHERE status = 'firing'`,
+		`CREATE INDEX alerts_started ON alerts (started_at)`,
+		`CREATE TABLE alert_deliveries (
+			id           INTEGER PRIMARY KEY AUTOINCREMENT,
+			at           INTEGER NOT NULL,
+			alert_id     INTEGER NOT NULL DEFAULT 0,
+			channel_id   TEXT NOT NULL,
+			channel_name TEXT NOT NULL DEFAULT '',
+			kind         TEXT NOT NULL,
+			title        TEXT NOT NULL DEFAULT '',
+			ok           INTEGER NOT NULL,
+			error        TEXT NOT NULL DEFAULT '',
+			attempts     INTEGER NOT NULL DEFAULT 1
+		)`,
 	},
 }
 

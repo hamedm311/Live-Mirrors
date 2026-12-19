@@ -67,6 +67,17 @@ type Config struct {
 	Nginx             NginxConfig    `json:"nginx"`
 	Panel             PanelConfig    `json:"panel"`
 	Certs             CertsConfig    `json:"certs"`
+	Metrics           MetricsConfig  `json:"metrics"`
+}
+
+// MetricsConfig serves Prometheus metrics on /metrics and a /healthz check.
+// Alert rules and channels are edited in the panel (stored in the database).
+type MetricsConfig struct {
+	// Listen address ("" disables). Default 127.0.0.1:9686: set ":9686" plus
+	// allow/token to let a remote Prometheus scrape it.
+	Listen string   `json:"listen"`
+	Token  string   `json:"token"` // optional bearer token for /metrics
+	Allow  []string `json:"allow"` // optional IPs/CIDRs
 }
 
 type PanelConfig struct {
@@ -183,6 +194,7 @@ func Default() Config {
 		Certs: CertsConfig{
 			Helper: []string{"sudo", "-n", "/usr/local/libexec/livemirror/livemirror-cert"},
 		},
+		Metrics: MetricsConfig{Listen: "127.0.0.1:9686"},
 	}
 }
 

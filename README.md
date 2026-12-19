@@ -83,6 +83,53 @@
   - daemon برای صدور گواهی فقط یک helper ریشه را از طریق sudo اجرا می‌کند: `/usr/local/libexec/livemirror/livemirror-cert`. این helper همه‌ی ورودی‌ها را اعتبارسنجی می‌کند و certbot را با webroot مشترک اجرا می‌کند.
   - تمدید خودکار با certbot انجام می‌شود و hook آن nginx را reload می‌کند.
 
+### فاز ۴: مانیتورینگ، هشدار و Prometheus
+- **مانیتور داخلی:** هر چند ثانیه یک بار این موارد را بررسی می‌کند:
+  - فضای آزاد دیسک و مصرف سهمیه‌ی هر میرور.
+  - تعداد دانلودهای ناموفق در یک بازه‌ی زمانی.
+  - انباشت صف: تعداد کارهای منتظر یا مدت انتظار قدیمی‌ترین کار.
+  - در دسترس بودن مبدأ با درخواست `HEAD`. فقط خطای شبکه یا پاسخ 5xx خرابی حساب می‌شود.
+  - تاریخ انقضای گواهی HTTPS هر میرور.
+  - رویدادها: شکست اعمال کانفیگ nginx و ری‌استارت سرویس.
+- **هشدارها:**
+  - هر قانون قابل روشن یا خاموش کردن است و آستانه‌ها و شدت آن (`info`، `warning` یا `critical`) قابل تنظیم است.
+  - هر هشدار وضعیت دارد: «فعال»، «برطرف شد» یا «رویداد». تاریخچه در دیتابیس ذخیره می‌شود و بعد از ری‌استارت هم حفظ می‌شود.
+  - اگر مشکل ادامه پیدا کند، اعلان بعد از `repeat_interval` (پیش‌فرض ۶ ساعت) تکرار می‌شود. با رفع مشکل، پیام «برطرف شد» ارسال می‌شود.
+  - می‌توانید اعلان‌ها را برای مدت مشخصی بی‌صدا کنید (۱ ساعت تا ۳۰ روز). در این مدت هشدارها همچنان ثبت می‌شوند و بعد از پایان بی‌صدایی، هشدارهایی که هنوز فعال‌اند اعلام می‌شوند.
+- **کانال‌های اعلان:** هر کانال یک «حداقل شدت» دارد. ارسال ناموفق دو بار دیگر تکرار می‌شود (بعد از ۱۰ ثانیه و بعد از ۱ دقیقه) و نتیجه‌ی همه‌ی ارسال‌ها در پنل قابل مشاهده است.
+  - **تلگرام:**
+    - برای کار به توکن ربات و شناسه‌ی چت نیاز دارد.
+    - روی سرورهایی که به `api.telegram.org` دسترسی ندارند (مثلاً سرور prod داخل ایران)، می‌توانید `api_url` را به یک واسط (relay) تغییر دهید یا `proxy` (`http`، `https` یا `socks5`) تعیین کنید.
+  - **ایمیل:** از SMTP با `starttls`، `tls` یا `none` و احراز هویت PLAIN پشتیبانی می‌کند.
+  - **وب‌هوک:**
+    - هر اعلان را به‌صورت `POST` و با بدنه‌ی JSON (`"source":"livemirror"`) ارسال می‌کند. سربرگ‌های دلخواه هم قابل تنظیم است.
+    - اگر `secret` تعیین شده باشد، دو سربرگ اضافه می‌شود: `X-LiveMirror-Timestamp` و `X-LiveMirror-Signature: sha256=<HMAC-SHA256(secret, timestamp + "." + body)>`.
+- **نگهداری مقادیر محرمانه:**
+  - توکن‌ها، رمزها و کلیدها هیچ‌وقت در API، لاگ یا گزارش ممیزی نمایش داده نمی‌شوند و به‌جای آن‌ها `••••••••` برمی‌گردد. اگر همین مقدار را بدون تغییر برگردانید، مقدار ذخیره‌شده حفظ می‌شود.
+  - اگر مقصد کانال (سرور، URL، `api_url` یا پروکسی) تغییر کند، باید مقدار محرمانه را دوباره وارد کنید. به این ترتیب یک توکن ذخیره‌شده نمی‌تواند به سرور دیگری فرستاده شود.
+- **پنل:**
+  - صفحه‌ی جدید **«هشدارها»** چهار بخش دارد: هشدارهای فعال، تاریخچه، کانال‌ها (افزودن یا ویرایش، ارسال آزمایشی، لاگ ارسال‌ها) و قوانین.
+  - شمارنده‌ی هشدارهای فعال در منوی کناری نمایش داده می‌شود.
+  - داشبورد بنر هشدارهای فعال و جدول «سلامت مبدأها و گواهی‌ها» را نشان می‌دهد و دکمه‌ی «بررسی اکنون» دارد.
+- **Prometheus:**
+  - endpoint `http://127.0.0.1:9686/metrics` در دسترس است و `/healthz` برای health check وضعیت دیتابیس را برمی‌گرداند.
+  - با بخش `metrics` در کانفیگ می‌توانید آدرس listen را عوض کنید (خالی = خاموش)، bearer `token` تعیین کنید و دسترسی را با لیست IP در `allow` محدود کنید.
+  - نمونه‌ی scrape config و alert rule در `deploy/prometheus/` قرار دارد.
+  - همه‌ی متریک‌ها برچسب `mirror` دارند. فهرست متریک‌ها:
+
+| متریک | توضیح |
+|---|---|
+| `livemirror_requests_total{cache}` و `livemirror_response_bytes_total{cache}` | درخواست‌ها و حجم تحویل‌شده، به تفکیک HIT و MISS |
+| `livemirror_downloads_total{result}` و `livemirror_download_bytes_total` | دانلودها از مبدأ: کامل، ناموفق، تکرار یا لغو |
+| `livemirror_revalidations_total{result}` | بازبینی‌ها: بدون تغییر، تغییرکرده یا خطا |
+| `livemirror_jobs{status}`، `livemirror_active_downloads` و `livemirror_download_speed_bytes` | وضعیت صف |
+| `livemirror_files`، `livemirror_files_bytes`، `livemirror_disk_quota_bytes` و `livemirror_filesystem_{free,size}_bytes` | فضای ذخیره‌سازی |
+| `livemirror_evictions_total` و `livemirror_evicted_bytes_total` | حذف خودکار فایل‌ها (LRU) |
+| `livemirror_origin_up` و `livemirror_origin_probe_duration_seconds` | سلامت مبدأ |
+| `livemirror_certificate_expiry_timestamp_seconds` | زمان انقضای گواهی |
+| `livemirror_alerts_firing{rule,severity}` و `livemirror_alert_notifications_total{channel,result}` | هشدارها و ارسال‌ها |
+| `livemirror_build_info` و `livemirror_start_time_seconds` | نسخه و زمان شروع سرویس |
+
 ## نصب و ارتقا
 
 ```bash
@@ -115,6 +162,26 @@ sudo livemirror mirror cert directadmin issue   # صدور گواهی از خط 
 
 بخش `certs`:
 - `email`: ایمیل اختیاری برای Let's Encrypt.
+
+### هشدار و سلامت از خط فرمان
+
+```bash
+sudo livemirror health                 # وضعیت مبدأها و گواهی‌ها (health check = بررسی فوری)
+sudo livemirror alerts                 # هشدارهای فعال؛ alerts history برای همه
+sudo livemirror alerts channels
+sudo livemirror alerts test telegram-1 # ارسال پیام آزمایشی
+sudo livemirror alerts deliveries -channel telegram-1
+sudo livemirror alerts mute 6h         # بی‌صدا کردن اعلان‌ها؛ alerts unmute برای لغو
+sudo livemirror alerts config get > alerts.json   # مقادیر محرمانه به‌صورت ماسک‌شده
+sudo livemirror alerts config set alerts.json
+```
+
+نمونه‌ی یک کانال تلگرام در `alerts.json`:
+
+```json
+{"id": "telegram-1", "name": "مدیران", "type": "telegram", "enabled": true, "min_severity": "warning",
+ "bot_token": "123456:ABC...", "chat_id": "-1001234567890", "proxy": "socks5://127.0.0.1:1080"}
+```
 
 ## استفاده
 
@@ -177,6 +244,7 @@ sudo livemirror mirror set directadmin -tls-cert ... -tls-key ...
 | `/usr/local/libexec/livemirror/livemirror-cert` | helper صدور گواهی (اجرا با sudo) |
 | `<root>/.lm-tmp/` | دانلودهای نیمه‌کاره |
 | `/var/log/nginx/livemirror-<id>.{access,error}.log` | لاگ هر میرور. ستون `cache=HIT/MISS` را دارد. |
+| `http://127.0.0.1:9686/metrics` | متریک‌های Prometheus (و `/healthz`) |
 | `journalctl -u livemirror` | لاگ JSON خود daemon |
 
 ## نکات عملیاتی
@@ -197,5 +265,5 @@ make race     # همراه با race detector
 - [x] **فاز ۱:** هسته (nginx، صف، Worker، CLI، نصب)
 - [x] **فاز ۲:** بازبینی فایل‌های تغییرکرده، قوانین، سهمیه و LRU، حداقل فضای آزاد، پهنای باند، لغو job، آمار روزانه
 - [x] **فاز ۳:** پنل وب روی IP:Port با ورود امن، داشبورد زنده، مدیریت میرورها، صف و فایل‌ها، و صدور SSL
-- [ ] **فاز ۴:** مانیتورینگ و هشدار قابل تنظیم (تلگرام، ایمیل یا وب‌هوک) و Prometheus
+- [x] **فاز ۴:** مانیتورینگ و هشدار قابل تنظیم (تلگرام، ایمیل یا وب‌هوک) و Prometheus
 - [ ] **فاز ۵:** آماده‌سازی prod (SELinux، تست بار، مستندات انتقال)

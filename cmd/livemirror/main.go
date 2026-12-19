@@ -76,6 +76,18 @@ Web panel:
   panel totp-disable            turn off two-factor login (lost phone)
   panel logout-all              sign out every panel session
 
+Monitoring and alerts:
+  health [check]                origin probes and certificate expiry (check = run now)
+  alerts [list] [-status firing|resolved|event|all] [-limit N]
+  alerts history                all alerts, newest first
+  alerts channels               configured notification channels
+  alerts deliveries [-channel ID] [-limit N]   sent notifications
+  alerts test <channel-id>      send a test message
+  alerts mute <duration>        silence notifications (e.g. 1h, 6h, 2d)
+  alerts unmute
+  alerts config get             print the alert config (secrets masked)
+  alerts config set FILE|-      replace it (masked secrets keep their stored value)
+
 Other:
   version
 

@@ -95,10 +95,13 @@ func (m *Manager) checkFile(ctx context.Context, f store.FileRecord) {
 		return
 	}
 	m.counters.Checks.Add(1)
+	mc := m.mc(f.MirrorID)
+	mc.Checks.Add(1)
 	log := m.log.With("mirror", f.MirrorID, "path", f.Path)
 	switch {
 	case err != nil:
 		m.counters.CheckErrors.Add(1)
+		mc.CheckErrors.Add(1)
 		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, now.Add(min(pol.Revalidate, 30*time.Minute)), err.Error())
 		log.Warn("revalidation failed", "err", err)
 	case res.Gone:
@@ -109,6 +112,7 @@ func (m *Manager) checkFile(ctx context.Context, f store.FileRecord) {
 		log.Info("file gone on origin, local copy kept", "status", res.HTTPStatus)
 	case res.Changed:
 		m.counters.CheckChanged.Add(1)
+		mc.CheckChanged.Add(1)
 		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, next, "")
 		out, err := m.Enqueue(ctx, f.MirrorID, f.Path, EnqueueOptions{Reason: ReasonRefresh, Refresh: true})
 		log.Info("file changed on origin, refresh queued", "outcome", out, "err", err,

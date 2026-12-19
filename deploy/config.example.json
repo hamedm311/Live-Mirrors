@@ -49,5 +49,10 @@
   "certs": {
     "helper": ["sudo", "-n", "/usr/local/libexec/livemirror/livemirror-cert"],
     "email": ""
+  },
+  "metrics": {
+    "listen": "127.0.0.1:9686",
+    "token": "",
+    "allow": []
   }
 }
