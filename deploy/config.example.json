@@ -52,6 +52,12 @@
     "helper": ["sudo", "-n", "/usr/local/libexec/livemirror/livemirror-cert"],
     "email": ""
   },
+  "origin_auth": {
+    "proxy_socket": "/run/livemirror/proxy.sock",
+    "helper_dir": "/opt/livemirror/token-helpers",
+    "state_dir": "/var/lib/livemirror/auth",
+    "timeout": "90s"
+  },
   "selinux_helper": ["sudo", "-n", "/usr/local/libexec/livemirror/livemirror-selinux"],
   "backup": {
     "dir": "/var/lib/livemirror/db-backups",

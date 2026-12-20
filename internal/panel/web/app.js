@@ -1333,6 +1333,7 @@ async function pageMirrorEdit(ctx) {
       field('فایل گواهی (fullchain)', f.cert),
       field('فایل کلید خصوصی', f.key)),
     !isNew && certSection(m, f)),
+  !isNew && originAuthCard(m),
   formErr,
   h('div', { class: 'form-actions' }, saveBtn,
     h('a', { href: '#/mirrors', class: 'btn' }, 'بازگشت'),
@@ -1403,6 +1404,62 @@ function certSection(m, f) {
     .catch(e => replace(info, h('span', { class: 'err-text' }, translateError(e.message) || e.message)));
   append(box, [h('div', { class: 'section-title' }, 'گواهی Let\'s Encrypt'), info, h('div', null, issueBtn)]);
   return box;
+}
+
+function originAuthCard(m) {
+  const body = h('div', null, h('span', { class: 'spinner' }), ' در حال بارگذاری…');
+  const wrap = card('احراز هویت مبدأ (توکن)',
+    { sub: 'برای مبدأهایی مثل CloudLinux/TuxCare که توکن را داخل مسیر می‌خواهند؛ میرور با توکن خودتان می‌گیرد' }, body);
+  const render = (cfg) => {
+    const on = h('input', { type: 'checkbox', checked: cfg.configured });
+    const prefix = h('input', { class: 'input ltr', value: cfg.token_prefix || '', placeholder: '/alt-php-els', spellcheck: 'false' });
+    const cmd = h('input', { class: 'input ltr', value: (cfg.command || []).join(' '),
+      placeholder: (cfg.helper_dir || '/opt/livemirror/token-helpers') + '/cln-token.sh', spellcheck: 'false' });
+    // The key is write-only: show whether one is stored, let the admin replace it.
+    const key = h('input', { class: 'input ltr', type: 'password', autocomplete: 'off', spellcheck: 'false',
+      placeholder: cfg.has_secret ? '••••••• (تنظیم‌شده؛ برای تغییر مقدار جدید وارد کنید)' : 'کلید لایسنس (license.key)' });
+    const fields = h('div', { class: 'stack', css: { marginTop: '12px' } },
+      h('div', { class: 'form-grid' },
+        field('پیشوند مسیر توکن', prefix, 'بخش بعد از این پیشوند، توکن است و در کش حذف می‌شود؛ مثل /alt-php-els'),
+        field('برنامهٔ تولید توکن', cmd, 'مسیر مطلق داخل ' + (cfg.helper_dir || '/opt/livemirror/token-helpers'))),
+      field('کلید لایسنس', key, 'فقط نوشتنی؛ هیچ‌وقت در پنل یا لاگ نمایش داده نمی‌شود. به برنامهٔ تولید توکن داده می‌شود.'));
+    const status = h('div', { class: 'small', css: { marginTop: '8px' } });
+    if (cfg.configured && cfg.status) {
+      const s = cfg.status;
+      status.append(s.has_token
+        ? h('span', { class: 'badge good' }, 'توکن معتبر' + (s.expires_at ? ` · تا ${fmtDate(s.expires_at)}` : ''))
+        : h('span', { class: 'badge warn' }, 'توکن هنوز آماده نیست'));
+      if (s.last_error) status.append(' ', h('span', { class: 'err-text' }, bidiText(s.last_error)));
+    }
+    const msg = h('div', { class: 'hidden', role: 'alert' });
+    const save = btn('ذخیرهٔ احراز هویت مبدأ', { kind: 'primary', icon: 'check', onclick: () => busy(save, async () => {
+      msg.className = 'hidden';
+      try {
+        const payload = { token_prefix: prefix.value.trim(), command: cmd.value.trim().split(/\s+/).filter(Boolean) };
+        if (key.value) payload.secret = key.value;
+        await api('PUT', '/mirrors/' + encodeURIComponent(m.id) + '/origin-auth', payload);
+        toast('احراز هویت مبدأ ذخیره شد');
+        load();
+      } catch (err) { errorBox(msg, err); }
+    }) });
+    const remove = cfg.configured ? btn('غیرفعال‌سازی', { kind: 'danger', icon: 'trash', onclick: async () => {
+      if (!await confirmDialog({ title: 'غیرفعال‌سازی احراز هویت مبدأ', danger: true, ok: 'غیرفعال شود',
+        body: h('p', null, 'این میرور دوباره بدون توکن از مبدأ می‌گیرد و کلید لایسنس ذخیره‌شده پاک می‌شود.') })) return;
+      try { await api('DELETE', '/mirrors/' + encodeURIComponent(m.id) + '/origin-auth'); toast('غیرفعال شد'); load(); }
+      catch (err) { errorBox(msg, err); }
+    } }) : null;
+    const sync = () => { fields.classList.toggle('dim', !on.checked); fields.classList.toggle('hidden', !on.checked); save.classList.toggle('hidden', !on.checked); };
+    on.addEventListener('change', sync); sync();
+    replace(body,
+      h('label', { class: 'check' }, on, h('b', null, 'برای این میرور فعال باشد')),
+      fields, status, msg,
+      h('div', { class: 'form-actions' }, save, remove));
+  };
+  const load = () => GET('/mirrors/' + encodeURIComponent(m.id) + '/origin-auth')
+    .then(render)
+    .catch(e => replace(body, h('span', { class: 'err-text' }, translateError(e.message) || e.message)));
+  load();
+  return wrap;
 }
 
 function prefetchCard(m) {

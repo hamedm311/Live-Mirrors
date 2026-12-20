@@ -21,6 +21,7 @@ import (
 	"livemirror/internal/model"
 	"livemirror/internal/monitor"
 	"livemirror/internal/nginxconf"
+	"livemirror/internal/originauth"
 	"livemirror/internal/pathutil"
 	"livemirror/internal/queue"
 	"livemirror/internal/store"
@@ -42,6 +43,10 @@ type Deps struct {
 	// Alerts and Monitor are optional (nil in tests).
 	Alerts  *alerts.Engine
 	Monitor *monitor.Monitor
+	// OriginAuthDir confines token-helper commands (origin_auth.helper_dir).
+	OriginAuthDir string
+	// TokenStatus reports the live token state of a mirror (nil in tests).
+	TokenStatus func(mirrorID string) originauth.Status
 }
 
 type Server struct {
@@ -83,6 +88,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/traffic", s.traffic)
 	mux.HandleFunc("GET /api/v1/mirrors/{id}/certificate", s.certificateInfo)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/certificate", s.issueCertificate)
+	mux.HandleFunc("GET /api/v1/mirrors/{id}/origin-auth", s.getOriginAuth)
+	mux.HandleFunc("PUT /api/v1/mirrors/{id}/origin-auth", s.setOriginAuth)
+	mux.HandleFunc("DELETE /api/v1/mirrors/{id}/origin-auth", s.deleteOriginAuth)
 	mux.HandleFunc("GET /api/v1/panel/domain", s.getPanelDomain)
 	mux.HandleFunc("PUT /api/v1/panel/domain", s.setPanelDomain)
 	mux.HandleFunc("DELETE /api/v1/panel/domain", s.deletePanelDomain)

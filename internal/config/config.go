@@ -55,18 +55,19 @@ func (s *Size) UnmarshalJSON(b []byte) error {
 }
 
 type Config struct {
-	DBPath            string         `json:"db_path"`
-	NotifySocket      string         `json:"notify_socket"`
-	NotifySocketGroup string         `json:"notify_socket_group"`
-	AdminSocket       string         `json:"admin_socket"`
-	AdminSocketGroup  string         `json:"admin_socket_group"`
-	LogLevel          string         `json:"log_level"`
-	Queue             QueueConfig    `json:"queue"`
-	Download          DownloadConfig `json:"download"`
-	Disk              DiskConfig     `json:"disk"`
-	Nginx             NginxConfig    `json:"nginx"`
-	Panel             PanelConfig    `json:"panel"`
-	Certs             CertsConfig    `json:"certs"`
+	DBPath            string           `json:"db_path"`
+	NotifySocket      string           `json:"notify_socket"`
+	NotifySocketGroup string           `json:"notify_socket_group"`
+	AdminSocket       string           `json:"admin_socket"`
+	AdminSocketGroup  string           `json:"admin_socket_group"`
+	LogLevel          string           `json:"log_level"`
+	Queue             QueueConfig      `json:"queue"`
+	Download          DownloadConfig   `json:"download"`
+	Disk              DiskConfig       `json:"disk"`
+	Nginx             NginxConfig      `json:"nginx"`
+	Panel             PanelConfig      `json:"panel"`
+	Certs             CertsConfig      `json:"certs"`
+	OriginAuth        OriginAuthConfig `json:"origin_auth"`
 	// SELinuxHelper labels mirror roots for nginx when SELinux is enabled
 	// (deploy/livemirror-selinux, run as root through sudo).
 	SELinuxHelper []string      `json:"selinux_helper"`
@@ -115,6 +116,22 @@ type CertsConfig struct {
 	Helper []string `json:"helper"`
 	// Email for the ACME account (only used when no account exists yet).
 	Email string `json:"email"`
+}
+
+// OriginAuthConfig configures the opt-in, per-mirror origin token feature.
+type OriginAuthConfig struct {
+	// ProxySocket is where nginx reaches the daemon for misses of origin-auth
+	// mirrors. Only notify_socket_group (the nginx group) may connect.
+	// "" disables origin authentication.
+	ProxySocket string `json:"proxy_socket"`
+	// HelperDir confines the token helper command: a mirror's helper must be an
+	// executable inside this directory, which only an OS admin can write to.
+	HelperDir string `json:"helper_dir"`
+	// StateDir holds one working directory per mirror for the helper (the
+	// license key file and any registration state). Default: <db dir>/auth.
+	StateDir string `json:"state_dir"`
+	// Timeout bounds one helper run.
+	Timeout Duration `json:"timeout"`
 }
 
 type DiskConfig struct {
@@ -215,6 +232,11 @@ func Default() Config {
 		Certs: CertsConfig{
 			Helper: []string{"sudo", "-n", "/usr/local/libexec/livemirror/livemirror-cert"},
 		},
+		OriginAuth: OriginAuthConfig{
+			ProxySocket: "/run/livemirror/proxy.sock",
+			HelperDir:   "/opt/livemirror/token-helpers",
+			Timeout:     Duration{90 * time.Second},
+		},
 		Metrics:       MetricsConfig{Listen: "127.0.0.1:9686"},
 		SELinuxHelper: []string{"sudo", "-n", "/usr/local/libexec/livemirror/livemirror-selinux"},
 		Backup:        BackupConfig{Dir: "/var/lib/livemirror/db-backups", Interval: Duration{24 * time.Hour}, Keep: 7},
@@ -257,6 +279,20 @@ func (c Config) Validate() error {
 		abs("panel.proxy_socket", c.Panel.ProxySocket)
 		if c.NotifySocketGroup == "" {
 			errs = append(errs, errors.New("panel.proxy_socket needs notify_socket_group (the nginx group)"))
+		}
+	}
+	if c.OriginAuth.ProxySocket != "" {
+		abs("origin_auth.proxy_socket", c.OriginAuth.ProxySocket)
+		if c.NotifySocketGroup == "" {
+			errs = append(errs, errors.New("origin_auth.proxy_socket needs notify_socket_group (the nginx group)"))
+		}
+		if c.OriginAuth.HelperDir == "" {
+			errs = append(errs, errors.New("origin_auth.helper_dir is required when origin_auth.proxy_socket is set"))
+		} else {
+			abs("origin_auth.helper_dir", c.OriginAuth.HelperDir)
+		}
+		if c.OriginAuth.StateDir != "" {
+			abs("origin_auth.state_dir", c.OriginAuth.StateDir)
 		}
 	}
 	if c.Backup.Keep < 1 || c.Backup.Keep > 1000 {

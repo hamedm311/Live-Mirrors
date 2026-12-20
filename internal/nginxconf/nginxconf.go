@@ -41,6 +41,7 @@ type Settings struct {
 	ListenHTTPS  []string
 	NotifySocket string
 	PanelSocket  string // panel proxy socket; "" = no panel domain support
+	ProxySocket  string // origin-auth proxy socket; "" = origin auth unavailable
 }
 
 var (
@@ -55,7 +56,11 @@ func (s Settings) validate() error {
 			return fmt.Errorf("invalid listen value %q", l)
 		}
 	}
-	for _, p := range []string{s.TrustedCA, s.LogDir, s.AcmeRoot, s.NotifySocket} {
+	paths := []string{s.TrustedCA, s.LogDir, s.AcmeRoot, s.NotifySocket}
+	if s.ProxySocket != "" {
+		paths = append(paths, s.ProxySocket)
+	}
+	for _, p := range paths {
 		if !safePathRe.MatchString(p) {
 			return fmt.Errorf("unsafe path in nginx settings: %q", p)
 		}
@@ -110,6 +115,7 @@ type siteData struct {
 	ErrorLog       string
 	AcmeRoot       string
 	NotifySocket   string
+	ProxySocket    string
 	TmpDir         string
 	ListenHTTP     []string
 	ListenHTTPS    []string
@@ -171,6 +177,36 @@ server {
         default_type text/plain;
         try_files $uri =404;
     }
+
+{{- if .OriginAuth}}
+    # Origin authentication (opt-in): the origin expects a short-lived token as
+    # the first path segment under {{.OriginAuth.TokenPrefix}}. The client's token
+    # is ignored and stripped, so the file is cached without it; misses go to the
+    # daemon, which inserts our own current token and fetches from the origin.
+    location ^~ {{.OriginAuth.TokenPrefix}}/ {
+        rewrite "^{{.OriginAuth.TokenPrefix}}/[^/]+(/.*)?$" "{{.OriginAuth.TokenPrefix}}$1" break;
+        try_files $uri @livemirror_auth;
+        add_header X-LiveMirror-Cache HIT always;
+
+        access_log "{{.AccessLog}}" livemirror_main;
+        access_log syslog:server=unix:{{.NotifySocket}},facility=local7,severity=info,tag=livemirror,nohostname livemirror_notify if=$livemirror_hit;
+    }
+
+    location @livemirror_auth {
+        proxy_pass http://unix:{{.ProxySocket}};
+        proxy_set_header Host $host;
+        proxy_set_header X-LiveMirror-Mirror "{{.ID}}";
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Accept-Encoding "";
+        proxy_buffering on;
+        proxy_max_temp_file_size 0;
+        proxy_connect_timeout 15s;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        add_header X-LiveMirror-Cache MISS always;
+    }
+{{- end}}
 
     # HIT: the file is already on local disk.
     # HITs are reported too (aggregated in memory by the daemon) for LRU
@@ -257,6 +293,9 @@ func Render(s Settings, m model.Mirror) ([]byte, error) {
 	if err := m.Normalize(); err != nil {
 		return nil, fmt.Errorf("mirror %s: %w", m.ID, err)
 	}
+	if m.OriginAuth != nil && s.ProxySocket == "" {
+		return nil, fmt.Errorf("mirror %s uses origin authentication but no proxy socket is configured", m.ID)
+	}
 	u, err := url.Parse(m.Origin)
 	if err != nil {
 		return nil, err
@@ -277,6 +316,7 @@ func Render(s Settings, m model.Mirror) ([]byte, error) {
 		ErrorLog:       filepath.Join(s.LogDir, "livemirror-"+m.ID+".error.log"),
 		AcmeRoot:       s.AcmeRoot,
 		NotifySocket:   s.NotifySocket,
+		ProxySocket:    s.ProxySocket,
 		TmpDir:         pathutil.TmpDirName,
 		ListenHTTP:     s.ListenHTTP,
 		ListenHTTPS:    s.ListenHTTPS,

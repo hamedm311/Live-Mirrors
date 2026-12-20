@@ -520,6 +520,9 @@ func (d *doctor) checkMirrors() {
 			}
 		}
 		d.checkRouting(area, m.Mirror)
+		if m.OriginAuth != nil {
+			d.checkOriginAuth(area, m.ID)
+		}
 		// DNS
 		for _, dom := range m.Domains {
 			addrs, err := net.LookupHost(dom)
@@ -1038,6 +1041,36 @@ func blockedFor(root string, uid int, gids map[int]bool) string {
 		return p
 	}
 	return ""
+}
+
+// checkOriginAuth reports whether the origin token for a token mirror is
+// currently available (the helper runs and returns a valid JWT).
+func (d *doctor) checkOriginAuth(area, id string) {
+	var v struct {
+		Configured bool `json:"configured"`
+		HasSecret  bool `json:"has_secret"`
+		Status     *struct {
+			HasToken  bool   `json:"has_token"`
+			LastError string `json:"last_error"`
+		} `json:"status"`
+	}
+	if err := d.c.Do(ctx(), http.MethodGet, "/api/v1/mirrors/"+id+"/origin-auth", nil, &v, nil); err != nil {
+		d.warn(area, "", "could not read origin-auth status: %v", err)
+		return
+	}
+	switch {
+	case !v.HasSecret:
+		d.fail(area, "set the license key in the panel", "origin auth is on but no license key is stored")
+	case v.Status == nil || !v.Status.HasToken:
+		hint := "check the token helper and license key"
+		msg := "origin token is not available"
+		if v.Status != nil && v.Status.LastError != "" {
+			msg += ": " + v.Status.LastError
+		}
+		d.fail(area, hint, "%s", msg)
+	default:
+		d.ok(area, "origin token available (auto-refreshed before expiry)")
+	}
 }
 
 // checkRouting verifies that nginx hands requests for each domain of the

@@ -50,10 +50,17 @@ type Mirror struct {
 	// evicted beyond it (0 = unlimited).
 	MaxDiskBytes int64 `json:"max_disk_bytes"`
 	// MaxBandwidth limits background downloads in bytes/s (0 = unlimited).
-	MaxBandwidth int64     `json:"max_bandwidth"`
-	Rules        []Rule    `json:"rules"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	MaxBandwidth int64  `json:"max_bandwidth"`
+	Rules        []Rule `json:"rules"`
+	// OriginAuth, when set, makes this mirror authenticate to its origin with a
+	// token in the request path (opt-in; nil for an ordinary mirror).
+	OriginAuth *OriginAuth `json:"origin_auth,omitempty"`
+	// OriginAuthSecret is the license key handed to the token helper. It is
+	// never serialised to the API (see HasSecret on OriginAuth instead) and is
+	// stored in its own column.
+	OriginAuthSecret string    `json:"-"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // Duration is a time.Duration that is "24h"/"10m"/"0" in JSON.
@@ -270,6 +277,19 @@ func (m *Mirror) Normalize() error {
 		if r.Revalidate != nil && *r.Revalidate != 0 && r.Revalidate.D() < time.Minute {
 			errs = append(errs, fmt.Errorf("rule %d: revalidate must be 0 or at least 1m", i+1))
 		}
+	}
+
+	if m.OriginAuth != nil {
+		if err := m.OriginAuth.Normalize(); err != nil {
+			errs = append(errs, err)
+		}
+		m.OriginAuthSecret = strings.TrimSpace(m.OriginAuthSecret)
+		if len(m.OriginAuthSecret) > 4096 || strings.ContainsAny(m.OriginAuthSecret, "\x00\n\r") {
+			errs = append(errs, errors.New("the license key must be one line under 4096 bytes"))
+		}
+		m.OriginAuth.HasSecret = m.OriginAuthSecret != ""
+	} else {
+		m.OriginAuthSecret = ""
 	}
 
 	m.TLSCert, m.TLSKey = strings.TrimSpace(m.TLSCert), strings.TrimSpace(m.TLSKey)

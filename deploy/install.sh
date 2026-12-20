@@ -76,6 +76,18 @@ install -d -m 0750 -o root -g "$SVC_USER" /etc/livemirror
 install -d -m 0750 -o "$SVC_USER" -g "$SVC_USER" /var/lib/livemirror /var/lib/livemirror/nginx-backups
 install -d -m 0755 -o "$SVC_USER" -g "$SVC_USER" /etc/nginx/livemirror /etc/nginx/livemirror/sites
 install -d -m 0755 /var/www/livemirror-acme
+# Per-mirror origin-auth helper working dirs (license key, registration state).
+install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" /var/lib/livemirror/auth
+# Token helpers live here, writable only by root: a panel admin may select a
+# helper from this directory but can not add one.
+install -d -m 0755 -o root -g root /opt/livemirror/token-helpers
+if [[ -d "$HERE/token-helpers" ]]; then
+    for hlp in "$HERE/token-helpers"/*; do
+        [[ -f $hlp ]] || continue
+        case "$hlp" in *.md) mode=0644 ;; *) mode=0755 ;; esac
+        install -m "$mode" -o root -g root "$hlp" "/opt/livemirror/token-helpers/$(basename "$hlp")"
+    done
+fi
 
 if [[ ! -f /etc/livemirror/config.json ]]; then
     log "config -> /etc/livemirror/config.json"

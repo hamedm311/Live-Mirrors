@@ -179,6 +179,10 @@ var migrations = [][]string{
 			attempts     INTEGER NOT NULL DEFAULT 1
 		)`,
 	},
+	{ // 5: per-mirror origin authentication (token in the request path)
+		`ALTER TABLE mirrors ADD COLUMN origin_auth TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE mirrors ADD COLUMN origin_auth_secret TEXT NOT NULL DEFAULT ''`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -238,16 +242,17 @@ func ptrUnix(v int64) *time.Time {
 // ---------------------------------------------------------------- mirrors
 
 const mirrorCols = `id, domains, origin, root, enabled, max_concurrency, max_file_size, tls_cert, tls_key,
-	created_at, updated_at, revalidate_after, max_disk_bytes, max_bandwidth, rules`
+	created_at, updated_at, revalidate_after, max_disk_bytes, max_bandwidth, rules, origin_auth, origin_auth_secret`
 
 type scanner interface{ Scan(...any) error }
 
 func scanMirror(sc scanner) (model.Mirror, error) {
 	var m model.Mirror
-	var domains, rules string
+	var domains, rules, auth string
 	var created, updated, revalidate int64
 	err := sc.Scan(&m.ID, &domains, &m.Origin, &m.Root, &m.Enabled, &m.MaxConcurrency, &m.MaxFileSize,
-		&m.TLSCert, &m.TLSKey, &created, &updated, &revalidate, &m.MaxDiskBytes, &m.MaxBandwidth, &rules)
+		&m.TLSCert, &m.TLSKey, &created, &updated, &revalidate, &m.MaxDiskBytes, &m.MaxBandwidth, &rules,
+		&auth, &m.OriginAuthSecret)
 	if err != nil {
 		return m, err
 	}
@@ -257,9 +262,26 @@ func scanMirror(sc scanner) (model.Mirror, error) {
 	if err := json.Unmarshal([]byte(rules), &m.Rules); err != nil {
 		return m, fmt.Errorf("mirror %s: bad rules column: %w", m.ID, err)
 	}
+	if auth != "" {
+		m.OriginAuth = &model.OriginAuth{}
+		if err := json.Unmarshal([]byte(auth), m.OriginAuth); err != nil {
+			return m, fmt.Errorf("mirror %s: bad origin_auth column: %w", m.ID, err)
+		}
+		m.OriginAuth.HasSecret = m.OriginAuthSecret != ""
+	}
 	m.RevalidateAfter = model.Duration(time.Duration(revalidate) * time.Second)
 	m.CreatedAt, m.UpdatedAt = fromUnix(created), fromUnix(updated)
 	return m, nil
+}
+
+// marshalAuth renders the origin_auth column (without the secret, which lives
+// in its own column).
+func marshalAuth(a *model.OriginAuth) string {
+	if a == nil {
+		return ""
+	}
+	b, _ := json.Marshal(model.OriginAuth{TokenPrefix: a.TokenPrefix, Command: a.Command})
+	return string(b)
 }
 
 func (s *Store) ListMirrors(ctx context.Context) ([]model.Mirror, error) {
@@ -292,10 +314,10 @@ func (s *Store) CreateMirror(ctx context.Context, m *model.Mirror) error {
 	m.CreatedAt, m.UpdatedAt = now, now
 	domains, _ := json.Marshal(m.Domains)
 	rules, _ := json.Marshal(m.Rules)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO mirrors (`+mirrorCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.db.ExecContext(ctx, `INSERT INTO mirrors (`+mirrorCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.ID, string(domains), m.Origin, m.Root, m.Enabled, m.MaxConcurrency, m.MaxFileSize,
 		m.TLSCert, m.TLSKey, now.Unix(), now.Unix(), int64(m.RevalidateAfter.D()/time.Second),
-		m.MaxDiskBytes, m.MaxBandwidth, string(rules))
+		m.MaxDiskBytes, m.MaxBandwidth, string(rules), marshalAuth(m.OriginAuth), m.OriginAuthSecret)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
 		return ErrConflict
 	}
@@ -308,10 +330,10 @@ func (s *Store) UpdateMirror(ctx context.Context, m *model.Mirror) error {
 	rules, _ := json.Marshal(m.Rules)
 	res, err := s.db.ExecContext(ctx, `UPDATE mirrors SET domains=?, origin=?, root=?, enabled=?,
 		max_concurrency=?, max_file_size=?, tls_cert=?, tls_key=?, updated_at=?, revalidate_after=?,
-		max_disk_bytes=?, max_bandwidth=?, rules=? WHERE id=?`,
+		max_disk_bytes=?, max_bandwidth=?, rules=?, origin_auth=?, origin_auth_secret=? WHERE id=?`,
 		string(domains), m.Origin, m.Root, m.Enabled, m.MaxConcurrency, m.MaxFileSize,
 		m.TLSCert, m.TLSKey, m.UpdatedAt.Unix(), int64(m.RevalidateAfter.D()/time.Second),
-		m.MaxDiskBytes, m.MaxBandwidth, string(rules), m.ID)
+		m.MaxDiskBytes, m.MaxBandwidth, string(rules), marshalAuth(m.OriginAuth), m.OriginAuthSecret, m.ID)
 	if err != nil {
 		return err
 	}

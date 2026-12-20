@@ -21,9 +21,11 @@ import (
 	"livemirror/internal/fetcher"
 	"livemirror/internal/logring"
 	"livemirror/internal/metrics"
+	"livemirror/internal/model"
 	"livemirror/internal/monitor"
 	"livemirror/internal/nginxconf"
 	"livemirror/internal/notify"
+	"livemirror/internal/originauth"
 	"livemirror/internal/panel"
 	"livemirror/internal/queue"
 	"livemirror/internal/store"
@@ -74,6 +76,7 @@ func cmdServe(g globals, args []string) error {
 		NegativeTTL:       cfg.Queue.NegativeTTL.Duration,
 		RevalidateWorkers: cfg.Queue.RevalidateWorkers,
 		MaxBandwidth:      int64(cfg.Download.MaxBandwidth),
+		UserAgent:         cfg.Download.UserAgent,
 		Disk: queue.DiskConfig{
 			MinFree:        int64(cfg.Disk.MinFree),
 			MinFreePercent: cfg.Disk.MinFreePercent,
@@ -82,6 +85,27 @@ func cmdServe(g globals, args []string) error {
 			EvictMinAge:    cfg.Disk.EvictMinAge.Duration,
 		},
 	}, st, f, log)
+
+	// Origin authentication (opt-in, per mirror): a token manager keeps each
+	// token fresh; the queue reloads the providers whenever mirrors change.
+	var tokens *originauth.Manager
+	if cfg.OriginAuth.ProxySocket != "" {
+		stateDir := cfg.OriginAuth.StateDir
+		if stateDir == "" {
+			stateDir = filepath.Join(filepath.Dir(cfg.DBPath), "auth")
+		}
+		tokens = originauth.New(originauth.Config{StateDir: stateDir, Timeout: cfg.OriginAuth.Timeout.Duration}, log)
+		defer tokens.Close()
+		q.SetTokenProvider(tokens)
+		q.OnReload = func(list []model.Mirror) {
+			ids := map[string]bool{}
+			for _, mir := range list {
+				ids[mir.ID] = true
+				tokens.Set(mir.ID, mir.OriginAuth, mir.OriginAuthSecret)
+			}
+			tokens.Keep(ids)
+		}
+	}
 	if err := q.ReloadMirrors(ctx); err != nil {
 		return err
 	}
@@ -100,6 +124,7 @@ func cmdServe(g globals, args []string) error {
 		ListenHTTPS:  cfg.Nginx.ListenHTTPS,
 		NotifySocket: cfg.NotifySocket,
 		PanelSocket:  cfg.Panel.ProxySocket,
+		ProxySocket:  cfg.OriginAuth.ProxySocket,
 	}
 	applier := nginxconf.NewApplier(ngx)
 
@@ -143,8 +168,13 @@ func cmdServe(g globals, args []string) error {
 			fmt.Sprintf("پشتیبان خودکار در %s نوشته نشد: %v\nفضای دیسک و دسترسی پوشه را بررسی کنید یا دستی اجرا کنید: livemirror backup", cfg.Backup.Dir, err))
 	}
 
-	srv := api.New(api.Deps{Store: st, Queue: q, Applier: applier, Nginx: ngx, Version: version, Log: log,
-		CertHelper: cfg.Certs.Helper, CertEmail: cfg.Certs.Email, SELinuxHelper: cfg.SELinuxHelper, Alerts: eng, Monitor: mon, Backups: bk})
+	apiDeps := api.Deps{Store: st, Queue: q, Applier: applier, Nginx: ngx, Version: version, Log: log,
+		CertHelper: cfg.Certs.Helper, CertEmail: cfg.Certs.Email, SELinuxHelper: cfg.SELinuxHelper, Alerts: eng, Monitor: mon, Backups: bk}
+	if tokens != nil {
+		apiDeps.OriginAuthDir = cfg.OriginAuth.HelperDir
+		apiDeps.TokenStatus = tokens.Status
+	}
+	srv := api.New(apiDeps)
 	pnl, err := panel.New(panel.Config{
 		Listen:      cfg.Panel.Listen,
 		TLS:         cfg.Panel.TLS,
@@ -242,6 +272,13 @@ func cmdServe(g globals, args []string) error {
 		go func() {
 			if err := pnl.ServeProxy(ctx, cfg.Panel.ProxySocket, cfg.NotifySocketGroup); err != nil {
 				log.Error("panel proxy socket stopped: the panel domain is unavailable", "err", err)
+			}
+		}()
+	}
+	if tokens != nil {
+		go func() {
+			if err := q.ServeProxy(ctx, cfg.OriginAuth.ProxySocket, cfg.NotifySocketGroup); err != nil {
+				log.Error("origin-auth proxy socket stopped: token mirrors are unavailable", "err", err)
 			}
 		}()
 	}

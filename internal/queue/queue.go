@@ -43,7 +43,8 @@ type Config struct {
 	MaxAttempts       int
 	NegativeTTL       time.Duration
 	RevalidateWorkers int
-	MaxBandwidth      int64 // all background downloads together, bytes/s
+	MaxBandwidth      int64  // all background downloads together, bytes/s
+	UserAgent         string // sent to the origin by the origin-auth proxy
 	Disk              DiskConfig
 }
 
@@ -61,11 +62,18 @@ var retryDelays = []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.M
 // Collapse bursts of misses for the same file without touching the database.
 const recentWindow = 5 * time.Second
 
+// TokenProvider supplies the current origin token for a mirror whose
+// OriginAuth is set. It is satisfied by *originauth.Manager.
+type TokenProvider interface {
+	Token(mirrorID string) (string, error)
+}
+
 type Manager struct {
-	cfg Config
-	st  *store.Store
-	f   *fetcher.Fetcher
-	log *slog.Logger
+	cfg    Config
+	st     *store.Store
+	f      *fetcher.Fetcher
+	log    *slog.Logger
+	tokens TokenProvider
 
 	wake      chan struct{}
 	revalWake chan struct{}
@@ -95,6 +103,10 @@ type Manager struct {
 	loops    sync.WaitGroup // maintenance goroutines
 	counters Counters
 	byMirror sync.Map // mirror id -> *Counters (for metrics)
+
+	// OnReload, if set, runs after every mirror reload with the full list. The
+	// daemon uses it to keep the origin-auth token providers in step.
+	OnReload func([]model.Mirror)
 }
 
 type Counters struct {
@@ -188,7 +200,32 @@ func New(cfg Config, st *store.Store, f *fetcher.Fetcher, log *slog.Logger) *Man
 	}
 }
 
+// SetTokenProvider wires the origin-auth token source. It must be called
+// before Run when any mirror uses OriginAuth.
+func (m *Manager) SetTokenProvider(t TokenProvider) { m.tokens = t }
+
 func (m *Manager) Counters() *Counters { return &m.counters }
+
+// fetchURL builds the origin URL for a download, inserting the origin-auth
+// token for mirrors that need one. It fails (transiently) when the token is
+// not available, so the download is retried rather than sent unauthenticated.
+func (m *Manager) fetchURL(mir model.Mirror, path string) (string, error) {
+	if mir.OriginAuth == nil {
+		return mir.FetchURL(path), nil
+	}
+	tok := ""
+	if mir.OriginAuth.UnderPrefix(path) {
+		if m.tokens == nil {
+			return "", fetcher.NewError(false, errors.New("origin auth not initialised"))
+		}
+		t, err := m.tokens.Token(mir.ID)
+		if err != nil {
+			return "", fetcher.NewError(false, err)
+		}
+		tok = t
+	}
+	return mir.OriginAuth.OriginURL(mir.Origin, path, tok), nil
+}
 
 // mc returns the per-mirror counters, creating them on first use.
 func (m *Manager) mc(id string) *Counters {
@@ -246,6 +283,9 @@ func (m *Manager) ReloadMirrors(ctx context.Context) error {
 		}
 	}
 	m.mu.Unlock()
+	if m.OnReload != nil {
+		m.OnReload(list)
+	}
 	m.kick()
 	return nil
 }
@@ -585,8 +625,17 @@ func (m *Manager) process(ctx context.Context, a *active) {
 	}
 
 	tmpDir := filepath.Join(mir.Root, pathutil.TmpDirName)
-	url := mir.FetchURL(job.Path)
-	log.Info("download started", "url", url, "reason", job.Reason)
+	url, err := m.fetchURL(mir, job.Path)
+	if err != nil {
+		delay := retryDelays[min(job.Attempts, len(retryDelays))-1]
+		_ = m.st.MarkRetry(db, job.ID, err.Error(), 0, time.Now().Add(delay))
+		m.counters.Retried.Add(1)
+		m.mc(job.MirrorID).Retried.Add(1)
+		log.Warn("origin token unavailable, will retry", "err", err, "retry_in", delay.String())
+		return
+	}
+	// url may embed a short-lived token: keep it out of the log.
+	log.Info("download started", "reason", job.Reason)
 	res, err := m.f.Fetch(ctx, fetcher.Request{
 		URL:      url,
 		Dest:     dest,

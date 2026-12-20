@@ -99,3 +99,38 @@ func TestApplyAndRollback(t *testing.T) {
 		t.Errorf("left over %v", left)
 	}
 }
+
+func TestRenderOriginAuth(t *testing.T) {
+	s := settings(t, []string{"true"})
+	s.ProxySocket = "/run/livemirror/proxy.sock"
+	m := mirror()
+	m.OriginAuth = &model.OriginAuth{TokenPrefix: "/alt-php-els", Command: []string{"/opt/livemirror/token-helpers/cln.sh"}}
+	b, err := Render(s, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(b)
+	for _, want := range []string{
+		"location ^~ /alt-php-els/ {",
+		`rewrite "^/alt-php-els/[^/]+(/.*)?$" "/alt-php-els$1" break;`,
+		"try_files $uri @livemirror_auth;",
+		"location @livemirror_auth {",
+		"proxy_pass http://unix:/run/livemirror/proxy.sock;",
+		`proxy_set_header X-LiveMirror-Mirror "directadmin";`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rendered config missing %q", want)
+		}
+	}
+	// The license key/secret must never appear in the generated config.
+	if strings.Contains(out, "token-helpers/cln.sh") {
+		// the command is fine to show as a comment? we do not render it; assert absent
+		t.Errorf("helper command leaked into nginx config")
+	}
+
+	// Without a proxy socket, a token mirror can not be rendered.
+	s.ProxySocket = ""
+	if _, err := Render(s, m); err == nil {
+		t.Error("expected error rendering origin-auth mirror without a proxy socket")
+	}
+}
