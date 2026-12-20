@@ -598,7 +598,14 @@ func (d *doctor) checkPipeline() {
 				port = p
 			}
 		}
-		req, _ := http.NewRequest(http.MethodHead, "http://127.0.0.1:"+port+(&url.URL{Path: f.Path}).EscapedPath(), nil)
+		// Token mirrors cache under a token-free path; a real request carries a
+		// token segment that nginx strips. Insert a placeholder so the probe
+		// maps back to the stored file instead of being read as the token.
+		probePath := f.Path
+		if m.OriginAuth != nil && m.OriginAuth.UnderPrefix(f.Path) {
+			probePath = m.OriginAuth.TokenPrefix + "/_doctor" + strings.TrimPrefix(f.Path, m.OriginAuth.TokenPrefix)
+		}
+		req, _ := http.NewRequest(http.MethodHead, "http://127.0.0.1:"+port+(&url.URL{Path: probePath}).EscapedPath(), nil)
 		req.Host = m.Domains[0]
 		hc := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		resp, err := hc.Do(req)
