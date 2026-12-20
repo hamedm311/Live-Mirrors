@@ -88,9 +88,10 @@ func TestConfigValidateMaskMerge(t *testing.T) {
 		t.Fatalf("normalised destination: %v", err)
 	}
 	bad := Default()
-	bad.Rules.DiskLow.FreePercent = 0
+	bad.Rules.DiskLow.FreePercent = 100
+	bad.Rules.DiskLow.FreeGB = -1
 	bad.RepeatInterval = model.Duration(time.Minute)
-	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "free_percent") || !strings.Contains(err.Error(), "repeat_interval") {
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "free_percent") || !strings.Contains(err.Error(), "free_gb") || !strings.Contains(err.Error(), "repeat_interval") {
 		t.Fatalf("bad config: %v", err)
 	}
 }

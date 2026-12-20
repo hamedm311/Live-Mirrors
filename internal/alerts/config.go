@@ -94,7 +94,8 @@ type RuleBase struct {
 
 type DiskLowRule struct {
 	RuleBase
-	FreePercent  float64 `json:"free_percent"`  // filesystem free space below this
+	FreePercent  float64 `json:"free_percent"`  // filesystem free space below this percentage (0 = off)
+	FreeGB       float64 `json:"free_gb"`       // or below this many GiB (0 = off)
 	QuotaPercent float64 `json:"quota_percent"` // mirror quota usage at or above this
 }
 
@@ -176,7 +177,7 @@ func Default() Config {
 		SendResolved:   true,
 		Channels:       []Channel{},
 		Rules: Rules{
-			DiskLow:      DiskLowRule{RuleBase{true, Critical}, 10, 100},
+			DiskLow:      DiskLowRule{RuleBase{true, Critical}, 10, 0, 100},
 			JobFailures:  JobFailuresRule{RuleBase{true, Warning}, 5, dur(15 * time.Minute)},
 			OriginDown:   OriginDownRule{RuleBase{true, Critical}, 3, dur(time.Minute), "/"},
 			QueueBacklog: QueueBacklogRule{RuleBase{true, Warning}, 500, dur(30 * time.Minute)},
@@ -205,8 +206,11 @@ func (c *Config) Validate() error {
 			bad("%s: severity must be info, warning or critical", name)
 		}
 	}
-	if v := r.DiskLow.FreePercent; v <= 0 || v >= 100 {
-		bad("disk_low.free_percent must be between 0 and 100")
+	if v := r.DiskLow.FreePercent; v < 0 || v >= 100 {
+		bad("disk_low.free_percent must be between 0 and 100 (0 = off)")
+	}
+	if v := r.DiskLow.FreeGB; v < 0 || v > 1<<30 {
+		bad("disk_low.free_gb must be 0 (off) or a positive size in GiB")
 	}
 	if v := r.DiskLow.QuotaPercent; v <= 0 || v > 1000 {
 		bad("disk_low.quota_percent must be between 1 and 1000")

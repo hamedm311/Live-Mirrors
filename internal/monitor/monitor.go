@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -160,6 +161,26 @@ func pct(a, b int64) float64 {
 	return float64(a) * 100 / float64(b)
 }
 
+// diskLowText describes a filesystem below a free-space threshold of the
+// disk_low rule (percentage and/or GiB, 0 = off), or returns "".
+func diskLowText(root string, free, total int64, r alerts.DiskLowRule) string {
+	if total <= 0 {
+		return ""
+	}
+	var limits []string
+	if r.FreePercent > 0 && pct(free, total) < r.FreePercent {
+		limits = append(limits, strconv.FormatFloat(r.FreePercent, 'f', -1, 64)+"٪")
+	}
+	if r.FreeGB > 0 && float64(free) < r.FreeGB*(1<<30) {
+		limits = append(limits, strconv.FormatFloat(r.FreeGB, 'f', -1, 64)+"GiB")
+	}
+	if len(limits) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("فضای آزاد دیسک %s فقط %s از %s است (%.1f٪، آستانه %s).",
+		root, units.FormatBytes(free), units.FormatBytes(total), pct(free, total), strings.Join(limits, " / "))
+}
+
 func (m *Monitor) checkDisk(ctx context.Context, cfg alerts.Config) {
 	disks, err := m.q.DiskUsage(ctx)
 	if err != nil {
@@ -170,9 +191,8 @@ func (m *Monitor) checkDisk(ctx context.Context, cfg alerts.Config) {
 	var conds []alerts.Condition
 	for _, d := range disks {
 		var parts []string
-		if d.FSTotal > 0 && pct(d.FSFree, d.FSTotal) < r.FreePercent {
-			parts = append(parts, fmt.Sprintf("فضای آزاد دیسک %s فقط %s از %s است (%.1f٪، آستانه %.0f٪).",
-				d.Root, units.FormatBytes(d.FSFree), units.FormatBytes(d.FSTotal), pct(d.FSFree, d.FSTotal), r.FreePercent))
+		if msg := diskLowText(d.Root, d.FSFree, d.FSTotal, r); msg != "" {
+			parts = append(parts, msg)
 		}
 		if d.QuotaBytes > 0 && pct(d.UsedBytes, d.QuotaBytes) >= r.QuotaPercent {
 			parts = append(parts, fmt.Sprintf("مصرف سهمیه %s از %s است (%.0f٪، آستانه %.0f٪)؛ حذف خودکار نتوانسته فضا آزاد کند.",

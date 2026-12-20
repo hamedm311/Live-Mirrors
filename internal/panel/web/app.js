@@ -80,6 +80,7 @@ const ICONS = {
   bell: 'M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0',
   bellOff: 'M13.7 21a2 2 0 0 1-3.4 0M18.6 13A17.9 17.9 0 0 1 18 8M6.3 6.3A5.9 5.9 0 0 0 6 8c0 7-3 9-3 9h14M18 8a6 6 0 0 0-9.3-5M2 2l20 20',
   send: 'M22 2 11 13M22 2l-7 20-4-9-9-4z',
+  bars: 'M4 20V12M10 20V4M16 20v-9M22 20H2',
 };
 
 function icon(name) {
@@ -408,6 +409,7 @@ const ROUTES = [
   [/^\/$/, () => pageDashboard, '/'],
   [/^\/mirrors$/, () => pageMirrors, '/mirrors'],
   [/^\/mirrors\/new$/, () => pageMirrorEdit, '/mirrors'],
+  [/^\/mirrors\/([^/]+)\/stats$/, () => pageMirrorStats, '/mirrors'],
   [/^\/mirrors\/([^/]+)$/, () => pageMirrorEdit, '/mirrors'],
   [/^\/jobs$/, () => pageJobs, '/jobs'],
   [/^\/files$/, () => pageFiles, '/files'],
@@ -593,7 +595,7 @@ function renderShell() {
     h('aside', { class: 'sidebar' }, brand(), nav,
       h('div', { class: 'sidebar-foot' },
         h('div', null, h('span', { class: 'live-dot', 'aria-hidden': 'true' }), h('span', { id: 'live-text' }, 'متصل')),
-        h('div', { class: 'ltr' }, 'v' + (state.me.version || '')))),
+        h('div', { class: 'ltr' }, 'v' + (state.me.version || '').replace(/^v/, '')))),
     h('div', { class: 'main' },
       h('header', { class: 'topbar' },
         btn('', { icon: 'menu', kind: 'ghost', title: 'منو', onclick: () => shell.classList.toggle('nav-open') }),
@@ -743,7 +745,7 @@ function trafficChart(days) {
       root.append(svg('line', { class: t === 0 ? 'baseline' : 'gridline', x1: ml, x2: W - mr, y1: y(t), y2: y(t) }));
       axis.append(svg('text', { x: ml - 8, y: y(t) + 4, 'text-anchor': 'end' }, t === 0 ? '0' : fmtTick(t, unit)));
     }
-    const every = band >= 46 ? 1 : band >= 24 ? 2 : 3;
+    const every = Math.max(1, Math.ceil(46 / band));
     days.forEach((d, i) => {
       if ((days.length - 1 - i) % every) return;
       axis.append(svg('text', { x: ml + band * i + band / 2, y: H - 8, 'text-anchor': 'middle' }, shortDay(d.day)));
@@ -855,26 +857,18 @@ async function pageDashboard(ctx) {
   ctx.title('داشبورد');
   await loadMirrors();
   const kpiBox = h('div', { class: 'kpis' });
-  const chartBody = h('div');
+  const trafficBox = trafficCard(ctx, 'ترافیک ۱۴ روز اخیر');
   const activeBody = h('div');
   const diskBody = h('div');
   const failBody = h('div');
   const banner = h('div', { class: 'hidden' });
-  let showTable = false;
   let lastDays = [];
-  let chart = null;
-
-  const tableBtn = btn('نمایش جدول', { size: 'sm', icon: 'table', onclick: () => {
-    showTable = !showTable;
-    tableBtn.lastChild.textContent = showTable ? 'نمایش نمودار' : 'نمایش جدول';
-    renderChart();
-  } });
 
   replace(ctx.el,
     banner,
     kpiBox,
     h('div', { class: 'grid grid-main' },
-      card('ترافیک ۱۴ روز اخیر', { sub: 'حجم تحویل‌شده به کاربران', actions: tableBtn }, chartBody),
+      trafficBox,
       card('فضای دیسک', { flush: false }, diskBody)),
     h('div', { class: 'grid grid-main', css: { marginTop: '16px' } },
       card('دانلودهای در جریان', { sub: 'به‌روزرسانی زنده', flush: true }, activeBody),
@@ -892,26 +886,6 @@ async function pageDashboard(ctx) {
       h('a', { href: '#/alerts', class: 'btn sm' }, 'مشاهده'));
   };
 
-  const renderChart = () => {
-    if (chart) chart.dispose();
-    chart = null;
-    const legend = h('div', { class: 'legend', css: { marginBottom: '10px' } },
-      h('span', null, h('i', { class: 's1' }), 'تحویل از دیسک (HIT)'),
-      h('span', null, h('i', { class: 's2' }), 'دریافت از مبدأ (MISS)'));
-    if (showTable) {
-      replace(chartBody, table(
-        [{ label: 'روز' }, { label: 'از دیسک', cls: 'num' }, { label: 'درخواست', cls: 'num' }, { label: 'از مبدأ', cls: 'num' }, { label: 'درخواست', cls: 'num' }],
-        lastDays.slice().reverse().map(d => h('tr', null, h('td', null, longDay(d.day)),
-          h('td', { class: 'num' }, fmtBytes(d.a)), h('td', { class: 'num' }, fmtNum(d.hits)),
-          h('td', { class: 'num' }, fmtBytes(d.b)), h('td', { class: 'num' }, fmtNum(d.misses))))));
-      return;
-    }
-    chart = trafficChart(lastDays);
-    const empty = lastDays.every(d => !d.a && !d.b);
-    replace(chartBody, legend, chart, empty && h('p', { class: 'faint small' }, 'هنوز ترافیکی ثبت نشده است.'));
-  };
-  ctx.onTheme = () => chart && chart.redraw();
-  ctx.onDispose(() => chart && chart.dispose());
 
   let live = null, stats = null, disk = [], traffic = [];
 
@@ -980,19 +954,7 @@ async function pageDashboard(ctx) {
 
   const renderDisk = () => {
     if (!disk.length) { replace(diskBody, h('div', { class: 'empty' }, 'میروری تعریف نشده است.')); return; }
-    replace(diskBody, disk.map(d => {
-      const quota = d.quota_bytes > 0;
-      const frac = quota ? d.used_bytes / d.quota_bytes : (d.fs_total ? (d.fs_total - d.fs_free) / d.fs_total : 0);
-      const bar = progressBar(frac, 1);
-      bar.classList.toggle('warn', frac >= 0.85 && frac < 0.95);
-      bar.classList.toggle('bad', frac >= 0.95);
-      return h('div', { class: 'meter' },
-        h('div', { class: 'meter-top' }, h('b', null, d.mirror_id),
-          h('span', { class: 'val' }, quota ? `${fmtBytes(d.used_bytes)} از سهمیه ${fmtBytes(d.quota_bytes)}` : `${fmtBytes(d.used_bytes)} · بدون سهمیه`)),
-        bar,
-        h('div', { class: 'sub' }, quota ? '' : 'نوار: میزان پر بودن دیسک سیستم · ',
-          `آزاد: ${fmtBytes(d.fs_free)} از ${fmtBytes(d.fs_total)} · حداقل رزرو: ${fmtBytes(d.fs_reserve)}`));
-    }));
+    replace(diskBody, disk.map(diskMeter));
   };
 
   const renderFails = (jobs) => {
@@ -1021,14 +983,159 @@ async function pageDashboard(ctx) {
     const [t, s, d, f] = await Promise.all([GET('/traffic?days=14'), GET('/stats'), GET('/disk'), GET('/jobs?status=failed&limit=6')]);
     if (!ctx.alive) return;
     traffic = t; stats = s; disk = d;
-    const next = dailySeries(traffic, 14);
-    const changed = JSON.stringify(next) !== JSON.stringify(lastDays);
-    lastDays = next;
-    if (changed) renderChart();
+    lastDays = dailySeries(traffic, 14);
+    trafficBox.set(lastDays);
     renderDisk();
     renderFails(f.jobs || []);
     renderKPIs();
     loadBanner();
+  }, 20000);
+}
+
+function diskMeter(d) {
+  const quota = d.quota_bytes > 0;
+  const frac = quota ? d.used_bytes / d.quota_bytes : (d.fs_total ? (d.fs_total - d.fs_free) / d.fs_total : 0);
+  const bar = progressBar(frac, 1);
+  bar.classList.toggle('warn', frac >= 0.85 && frac < 0.95);
+  bar.classList.toggle('bad', frac >= 0.95);
+  return h('div', { class: 'meter' },
+    h('div', { class: 'meter-top' }, h('a', { href: '#/mirrors/' + encodeURIComponent(d.mirror_id) + '/stats' }, h('b', null, d.mirror_id)),
+      h('span', { class: 'val' }, quota ? `${fmtBytes(d.used_bytes)} از سهمیه ${fmtBytes(d.quota_bytes)}` : `${fmtBytes(d.used_bytes)} · بدون سهمیه`)),
+    bar,
+    h('div', { class: 'sub' }, quota ? '' : 'نوار: میزان پر بودن دیسک سیستم · ',
+      `آزاد: ${fmtBytes(d.fs_free)} از ${fmtBytes(d.fs_total)} · حداقل رزرو: ${fmtBytes(d.fs_reserve)}`));
+}
+
+// Traffic chart card with a chart/table toggle; set(days) redraws it.
+function trafficCard(ctx, title) {
+  const body = h('div');
+  let showTable = false, days = [], chart = null;
+  const tableBtn = btn('نمایش جدول', { size: 'sm', icon: 'table', onclick: () => {
+    showTable = !showTable;
+    tableBtn.lastChild.textContent = showTable ? 'نمایش نمودار' : 'نمایش جدول';
+    render();
+  } });
+  const render = () => {
+    if (chart) chart.dispose();
+    chart = null;
+    if (showTable) {
+      replace(body, table(
+        [{ label: 'روز' }, { label: 'از دیسک', cls: 'num' }, { label: 'درخواست', cls: 'num' }, { label: 'از مبدأ', cls: 'num' }, { label: 'درخواست', cls: 'num' }],
+        days.slice().reverse().map(d => h('tr', null, h('td', null, longDay(d.day)),
+          h('td', { class: 'num' }, fmtBytes(d.a)), h('td', { class: 'num' }, fmtNum(d.hits)),
+          h('td', { class: 'num' }, fmtBytes(d.b)), h('td', { class: 'num' }, fmtNum(d.misses))))));
+      return;
+    }
+    chart = trafficChart(days);
+    replace(body,
+      h('div', { class: 'legend', css: { marginBottom: '10px' } },
+        h('span', null, h('i', { class: 's1' }), 'تحویل از دیسک (HIT)'),
+        h('span', null, h('i', { class: 's2' }), 'دریافت از مبدأ (MISS)')),
+      chart, days.every(d => !d.a && !d.b) && h('p', { class: 'faint small' }, 'در این بازه ترافیکی ثبت نشده است.'));
+  };
+  ctx.onTheme = () => chart && chart.redraw();
+  ctx.onDispose(() => chart && chart.dispose());
+  const el = card(title, { sub: 'حجم تحویل‌شده به کاربران', actions: tableBtn }, body);
+  el.set = (next) => {
+    if (JSON.stringify(next) === JSON.stringify(days)) return;
+    days = next;
+    render();
+  };
+  return el;
+}
+
+// ================================================================ mirror statistics
+
+const STAT_PERIODS = [[7, '۷ روز'], [14, '۱۴ روز'], [30, '۳۰ روز'], [90, '۹۰ روز']];
+
+async function pageMirrorStats(ctx) {
+  await loadMirrors();
+  const id = ctx.params[0];
+  const m = state.mirrors.find(x => x.id === id);
+  if (!m) { replace(ctx.el, h('div', { class: 'alert bad' }, 'میروری با این شناسه وجود ندارد.')); return; }
+  ctx.title('آمار ' + m.id);
+  const n = STAT_PERIODS.some(([d]) => d === Number(ctx.query.get('days'))) ? Number(ctx.query.get('days')) : 14;
+  const q = encodeURIComponent(m.id);
+
+  const pick = mirrorSelect(m.id, (v) => go('/mirrors/' + encodeURIComponent(v) + '/stats', { days: n }));
+  const period = h('select', { class: 'input sm', 'aria-label': 'بازهٔ زمانی',
+    onchange: () => go('/mirrors/' + q + '/stats', { days: period.value }) },
+    STAT_PERIODS.map(([d, l]) => h('option', { value: d, selected: d === n }, l)));
+  const kpiBox = h('div', { class: 'kpis' });
+  const traffic = trafficCard(ctx, `ترافیک ${STAT_PERIODS.find(([d]) => d === n)[1]} اخیر`);
+  const diskBody = h('div');
+  const activeBody = h('div');
+  const topBody = h('div');
+  const recentBody = h('div');
+  const failBody = h('div');
+
+  replace(ctx.el,
+    h('div', { class: 'page-head' },
+      h('div', null, h('h2', null, 'آمار ', m.id),
+        h('p', null, m.domains.map(d => h('span', { class: 'chip' }, d)), ' ← ', h('span', { class: 'ltr' }, m.origin))),
+      h('span', { class: 'spacer' }), pick, period,
+      h('a', { class: 'btn', href: '#/mirrors/' + q }, icon('edit'), 'ویرایش'),
+      h('a', { class: 'btn', href: '#/files?mirror=' + q }, icon('folder'), 'فایل‌ها'),
+      h('a', { class: 'btn', href: '#/jobs?mirror=' + q }, icon('download'), 'صف')),
+    kpiBox,
+    h('div', { class: 'grid grid-main' }, traffic,
+      h('div', { class: 'stack' }, card('فضای دیسک', {}, diskBody), card('دانلودهای در جریان', { flush: true }, activeBody))),
+    h('div', { class: 'grid grid-2', css: { marginTop: '16px' } },
+      card('پربازدیدترین فایل‌ها', { flush: true, actions: h('a', { href: '#/files?sort=hits&mirror=' + q, class: 'btn sm ghost' }, 'همه') }, topBody),
+      card('آخرین فایل‌های ذخیره‌شده', { flush: true, actions: h('a', { href: '#/files?sort=recent&mirror=' + q, class: 'btn sm ghost' }, 'همه') }, recentBody)),
+    h('div', { class: 'stack', css: { marginTop: '16px' } },
+      card('آخرین خطاها', { flush: true, actions: h('a', { href: '#/jobs?status=failed&mirror=' + q, class: 'btn sm ghost' }, 'همه') }, failBody)));
+
+  let days = [], st = null, active = [];
+  const renderKPIs = () => {
+    const sum = (k) => days.reduce((s, d) => s + d[k], 0);
+    const hitB = sum('a'), missB = sum('b');
+    const today = days[days.length - 1] || { a: 0, b: 0, hits: 0, misses: 0 };
+    const s = st || { jobs: {}, files: 0, files_bytes: 0, misses: 0 };
+    const j = s.jobs || {};
+    replace(kpiBox,
+      kpi('تحویل از دیسک', hitB + missB ? fmtPct(hitB / (hitB + missB)) : '—', `${fmtBytes(hitB)} از ${fmtBytes(hitB + missB)}`),
+      kpi('ترافیک بازه', fmtBytes(hitB + missB), `${fmtNum(sum('hits'))} HIT · ${fmtNum(sum('misses'))} MISS`),
+      kpi('ترافیک امروز', fmtBytes(today.a + today.b), `${fmtNum(today.hits)} HIT · ${fmtNum(today.misses)} MISS`),
+      kpi('فایل‌های ذخیره‌شده', fmtBytes(s.files_bytes), `${fmtNum(s.files)} فایل`),
+      kpi('صف دانلود', fmtNum(active.length), `${fmtNum(j.queued || 0)} در صف · ${fmtNum(j.done || 0)} کامل · ${fmtNum(j.failed || 0)} ناموفق`));
+  };
+  const fileRows = (files, extra) => table([{ label: 'فایل' }, { label: extra[0], cls: 'num' }, { label: 'حجم', cls: 'num' }],
+    files.map(f => h('tr', null, h('td', { class: 'path' }, f.path), h('td', { class: 'num' }, extra[1](f)), h('td', { class: 'num' }, fmtBytes(f.size)))),
+    'هنوز فایلی ذخیره نشده است.');
+
+  const fast = ctx.poll(async () => {
+    const live = await GET('/live');
+    if (!ctx.alive) return;
+    active = (live.active || []).filter(a => a.mirror_id === m.id);
+    replace(activeBody, active.length ? table([{ label: 'فایل' }, { label: 'پیشرفت' }, { label: 'سرعت', cls: 'num' }],
+      active.map(j => h('tr', null, h('td', { class: 'path' }, j.path),
+        h('td', null, progressBar(j.bytes_done, j.bytes_total),
+          h('span', { class: 'faint small' }, `${fmtBytes(j.bytes_done)}${j.bytes_total > 0 ? ' / ' + fmtBytes(j.bytes_total) : ''}`)),
+        h('td', { class: 'num' }, fmtRate(j.speed_bps))))) : h('div', { class: 'empty' }, 'در حال حاضر دانلودی در جریان نیست.'));
+    renderKPIs();
+  }, 2000);
+
+  ctx.poll(async () => {
+    const [t, s, d, top, recent, f] = await Promise.all([
+      GET(`/traffic?days=${n}&mirror=${q}`), GET('/stats'), GET('/disk'),
+      GET(`/files?mirror=${q}&sort=hits&limit=10`), GET(`/files?mirror=${q}&sort=recent&limit=10`),
+      GET(`/jobs?status=failed&mirror=${q}&limit=8`)]);
+    if (!ctx.alive) return;
+    days = dailySeries(t, n);
+    st = (s.mirrors || {})[m.id] || null;
+    traffic.set(days);
+    const disk = (d || []).find(x => x.mirror_id === m.id);
+    replace(diskBody, disk ? diskMeter(disk) : h('div', { class: 'empty' }, 'اطلاعات دیسک در دسترس نیست.'));
+    replace(topBody, fileRows(top.files || [], ['بازدید', (x) => fmtNum(x.hits)]));
+    replace(recentBody, fileRows(recent.files || [], ['ذخیره', (x) => fmtRel(x.fetched_at)]));
+    replace(failBody, table([{ label: 'فایل' }, { label: '' }], (f.jobs || []).map(j => h('tr', null,
+      h('td', { class: 'path' }, j.path, h('span', { class: 'err-text' }, j.last_error || ''), h('span', { class: 'faint small' }, fmtRel(j.updated_at))),
+      h('td', { class: 'actions' }, btn('', { icon: 'refresh', size: 'sm', kind: 'ghost', title: 'تلاش دوباره', onclick: (e) =>
+        busy(e.currentTarget, async () => {
+          try { await POST(`/jobs/${j.id}/retry`); toast('دوباره در صف قرار گرفت'); fast.now(); } catch (err) { showError(err); }
+        }) })))), 'خطایی ثبت نشده است.'));
+    renderKPIs();
   }, 20000);
 }
 
@@ -1081,6 +1188,7 @@ async function pageMirrors(ctx) {
             j.failed ? h('div', { class: 'small' }, h('a', { href: '#/jobs?status=failed&mirror=' + encodeURIComponent(m.id) },
               `${fmtNum(j.failed)} ناموفق`)) : null),
           h('td', { class: 'actions' },
+            h('a', { href: '#/mirrors/' + encodeURIComponent(m.id) + '/stats', class: 'btn sm ghost', title: 'آمار' }, icon('bars')),
             h('a', { href: '#/files?mirror=' + encodeURIComponent(m.id), class: 'btn sm ghost', title: 'فایل‌ها' }, icon('folder')),
             h('a', { href: '#/mirrors/' + encodeURIComponent(m.id), class: 'btn sm' }, icon('edit'), 'ویرایش')));
       }))));
@@ -1254,6 +1362,7 @@ async function pageMirrorEdit(ctx) {
       h('div', null, h('h2', null, isNew ? 'میرور جدید' : m.id),
         !isNew && h('p', null, m.domains.map(d => h('span', { class: 'chip' }, d)), ' ← ', h('span', { class: 'ltr' }, m.origin))),
       h('span', { class: 'spacer' }),
+      !isNew && h('a', { class: 'btn', href: '#/mirrors/' + encodeURIComponent(m.id) + '/stats' }, icon('bars'), 'آمار'),
       !isNew && h('a', { class: 'btn', href: '#/files?mirror=' + encodeURIComponent(m.id) }, icon('folder'), 'فایل‌ها'),
       !isNew && h('a', { class: 'btn', href: '#/jobs?mirror=' + encodeURIComponent(m.id) }, icon('download'), 'صف')),
     h('div', { class: 'stack' }, form, !isNew && prefetchCard(m)));
@@ -2067,7 +2176,8 @@ async function alertRules(ctx, body) {
       h('p', null, desc), paramsBox);
   };
   const p = {
-    free: num(R.disk_low.free_percent, { min: 1, max: 99, step: 'any' }),
+    free: num(R.disk_low.free_percent, { min: 0, max: 99, step: 'any' }),
+    freeGB: num(R.disk_low.free_gb || 0, { min: 0, step: 'any' }),
     quota: num(R.disk_low.quota_percent, { min: 1, max: 1000, step: 'any' }),
     failCount: num(R.job_failures.count, { min: 1 }),
     failWindow: txt(R.job_failures.window, { placeholder: '15m' }),
@@ -2086,7 +2196,7 @@ async function alertRules(ctx, body) {
     const rules = {};
     for (const [name, c] of Object.entries(ruleCtl)) rules[name] = Object.assign({}, R[name], { enabled: c.en.checked, severity: c.sev.value });
     const n = (el) => Number(el.value);
-    Object.assign(rules.disk_low, { free_percent: n(p.free), quota_percent: n(p.quota) });
+    Object.assign(rules.disk_low, { free_percent: n(p.free), free_gb: n(p.freeGB), quota_percent: n(p.quota) });
     Object.assign(rules.job_failures, { count: n(p.failCount), window: p.failWindow.value.trim() });
     Object.assign(rules.origin_down, { failures: n(p.downFailures), interval: p.downInterval.value.trim(), path: p.downPath.value.trim() || '/' });
     Object.assign(rules.queue_backlog, { count: n(p.backlogCount), age: p.backlogAge.value.trim() });
@@ -2110,8 +2220,9 @@ async function alertRules(ctx, body) {
       h('div', { class: 'align-end' }, h('label', { class: 'check' }, g.resolved, 'اعلان «برطرف شد» هم ارسال شود')))),
   card('قوانین', { sub: 'هر قانون با شدت خودش به کانال‌هایی ارسال می‌شود که آن شدت را می‌پذیرند' },
     h('div', { class: 'stack' },
-      block('disk_low', 'فضای آزاد فایل‌سیستم میرور کم شود یا مصرف از سهمیهٔ تعیین‌شده بگذرد.',
-        field('فضای آزاد کمتر از (٪)', p.free), field('مصرف سهمیه دست‌کم (٪)', p.quota)),
+      block('disk_low', 'فضای آزاد فایل‌سیستم میرور کم شود یا مصرف از سهمیهٔ تعیین‌شده بگذرد. با رسیدن به هر کدام از دو آستانهٔ فضای آزاد هشدار داده می‌شود؛ 0 یعنی آن آستانه خاموش است.',
+        field('فضای آزاد کمتر از (٪)', p.free, '0 = خاموش'), field('یا فضای آزاد کمتر از (گیگابایت)', p.freeGB, '0 = خاموش؛ برای دیسک‌های بزرگ مناسب‌تر از درصد'),
+        field('مصرف سهمیه دست‌کم (٪)', p.quota)),
       block('job_failures', 'تعداد دانلودهای ناموفق یک میرور در بازهٔ زمانی از حد بگذرد.',
         field('تعداد خطا', p.failCount), field('در بازهٔ', p.failWindow)),
       block('origin_down', 'درخواست HEAD به مبدأ پیاپی ناموفق شود (خطای شبکه یا کد 5xx).',
