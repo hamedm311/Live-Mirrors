@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/user"
 	"strconv"
+	"syscall"
 	"unicode/utf8"
 )
 
@@ -79,6 +80,14 @@ func (l *Listener) Activated() bool { return l.activated }
 func Listen(path, group string, log *slog.Logger) (*Listener, error) {
 	if c := activatedSocket(path, log); c != nil {
 		_ = c.SetReadBuffer(4 << 20)
+		// systemd made the file livemirror:<SocketGroup>, but starting
+		// livemirror.service hands its RuntimeDirectory (/run/livemirror,
+		// created root-owned by the socket unit on a fresh boot or install)
+		// to livemirror:livemirror recursively - socket file included - and
+		// nginx can then no longer write to it. Put the group back.
+		if err := fixGroup(path, group); err != nil {
+			log.Warn("notify socket: can not give it back to the nginx group", "socket", path, "group", group, "err", err)
+		}
 		return &Listener{path: path, conn: c, log: log, activated: true}, nil
 	}
 	if st, err := os.Lstat(path); err == nil {
@@ -129,6 +138,29 @@ func socketFromFDs(path string, first, n int, log *slog.Logger) *net.UnixConn {
 		pc.Close()
 	}
 	return nil
+}
+
+// fixGroup makes path group-owned by group with mode 0660 if it is not.
+func fixGroup(path, group string) error {
+	if group == "" {
+		return nil
+	}
+	g, err := user.LookupGroup(group)
+	if err != nil {
+		return err
+	}
+	gid, _ := strconv.Atoi(g.Gid)
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Gid) == gid && fi.Mode().Perm()&0o060 == 0o060 {
+		return nil
+	}
+	if err := os.Chown(path, -1, gid); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o660)
 }
 
 // ShareSocket gives group read/write access to a socket file (mode 0660).
