@@ -31,9 +31,9 @@ type OriginAuth struct {
 	// is served from the canonical path <prefix>/x and fetched as
 	// <prefix>/<ourtoken>/x.
 	//
-	// When empty, the mirror works in automatic mode: the token is detected by
-	// its JWT shape at a fixed position (TokenSegment), so no prefix has to be
-	// listed. This fits origins where every path is /<product>/<TOKEN>/...
+	// When empty, the mirror works in automatic mode: the token is the segment
+	// at a fixed position (TokenSegment), whatever its value, so no prefix has
+	// to be listed. This fits origins where every path is /<product>/<TOKEN>/...
 	TokenPrefixes []string `json:"token_prefixes"`
 	// TokenSegment is the 1-based path position of the token in automatic mode
 	// (0 means the default, 2: the second segment, e.g. /alt-php-els/<TOKEN>/...).
@@ -71,7 +71,7 @@ func (a *OriginAuth) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// Auto reports whether the token is found by position + JWT shape (no prefixes).
+// Auto reports whether the token is found by position (no prefixes).
 func (a *OriginAuth) Auto() bool { return len(a.TokenPrefixes) == 0 }
 
 // seg is the 1-based token position in automatic mode, defaulting to 2 so paths
@@ -197,22 +197,28 @@ func (a *OriginAuth) Canonical(reqPath string) (string, bool) {
 // current token at the matching prefix (prefix mode) or at TokenSegment
 // (automatic mode). A path that carries no token is fetched unchanged.
 func (a *OriginAuth) OriginURL(origin, canonical, token string) string {
-	full := canonical
-	switch {
-	case token == "":
-	case a.Auto():
-		segs := splitPath(canonical)
-		if len(segs) >= a.seg() {
-			out := append(append([]string{}, segs[:a.seg()-1]...), token)
-			out = append(out, segs[a.seg()-1:]...)
-			full = "/" + strings.Join(out, "/")
-		}
-	default:
-		if pre := a.matchPrefix(canonical); pre != "" {
-			full = pre + "/" + token + strings.TrimPrefix(canonical, pre)
-		}
+	return origin + (&url.URL{Path: a.InsertToken(canonical, token)}).EscapedPath()
+}
+
+// InsertToken returns canonical with token inserted at the token position (the
+// matching prefix, or TokenSegment in automatic mode). A path that carries no
+// token, or an empty token, is returned unchanged.
+func (a *OriginAuth) InsertToken(canonical, token string) string {
+	if token == "" {
+		return canonical
 	}
-	return origin + (&url.URL{Path: full}).EscapedPath()
+	if a.Auto() {
+		segs := splitPath(canonical)
+		if len(segs) < a.seg() {
+			return canonical
+		}
+		out := append(append([]string{}, segs[:a.seg()-1]...), token)
+		return "/" + strings.Join(append(out, segs[a.seg()-1:]...), "/")
+	}
+	if pre := a.matchPrefix(canonical); pre != "" {
+		return pre + "/" + token + strings.TrimPrefix(canonical, pre)
+	}
+	return canonical
 }
 
 // splitPath splits a path into its non-empty segments.

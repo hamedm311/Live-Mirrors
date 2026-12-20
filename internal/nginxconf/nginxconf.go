@@ -217,9 +217,9 @@ server {
     # eviction and statistics.
     location / {
 {{- if .AuthAuto}}
-        # Automatic origin auth: strip a JWT-shaped token segment (header.payload
-        # .signature) at a fixed position for the cache lookup; misses go to the
-        # daemon. A path whose segment is not a token is served/handled normally.
+        # Automatic origin auth: the segment at a fixed position is the client's
+        # token (any value); strip it for the cache lookup. Misses go to the
+        # daemon, which inserts our own token at the same position.
         rewrite "{{.AuthRewrite}}" "$1$2" break;
         try_files $uri @livemirror_auth;
 {{- else}}
@@ -336,10 +336,10 @@ func Render(s Settings, m model.Mirror) ([]byte, error) {
 	}
 	if m.OriginAuth != nil && m.OriginAuth.Auto() {
 		d.AuthAuto = true
-		// Keep (TokenSegment-1) leading segments, then strip a JWT-shaped segment.
+		// Keep (TokenSegment-1) leading segments, then strip the token segment,
+		// whatever the client put there (any value is accepted and ignored).
 		lead := strings.Repeat("/[^/]+", m.OriginAuth.TokenSegment-1)
-		const jwt = `[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`
-		d.AuthRewrite = "^(" + lead + ")/" + jwt + "(/.*)$"
+		d.AuthRewrite = "^(" + lead + ")/[^/]+(/.*)$"
 	}
 	var buf bytes.Buffer
 	if err := siteTmpl.Execute(&buf, d); err != nil {

@@ -603,9 +603,7 @@ func (d *doctor) checkPipeline() {
 		// maps back to the stored file instead of being read as the token.
 		probePath := f.Path
 		if m.OriginAuth != nil {
-			if pre := m.OriginAuth.MatchPrefix(f.Path); pre != "" {
-				probePath = pre + "/_doctor" + strings.TrimPrefix(f.Path, pre)
-			}
+			probePath = m.OriginAuth.InsertToken(f.Path, "_doctor")
 		}
 		req, _ := http.NewRequest(http.MethodHead, "http://127.0.0.1:"+port+(&url.URL{Path: probePath}).EscapedPath(), nil)
 		req.Host = m.Domains[0]
