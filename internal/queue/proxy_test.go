@@ -35,7 +35,7 @@ func setupAuth(t *testing.T, tokens TokenProvider) (*env, *[]string) {
 		}
 		w.Write([]byte("PAYLOAD:" + strings.TrimPrefix(r.URL.Path, want)))
 	}, nil, func(m *model.Mirror) {
-		m.OriginAuth = &model.OriginAuth{TokenPrefix: "/alt-php-els", Command: []string{"/x/helper"}}
+		m.OriginAuth = &model.OriginAuth{TokenPrefixes: []string{"/alt-php-els"}, Command: []string{"/x/helper"}}
 		m.OriginAuthSecret = "CLADMIN-KEY"
 	})
 	e.q.SetTokenProvider(tokens)

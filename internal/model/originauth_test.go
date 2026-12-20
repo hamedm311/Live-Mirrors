@@ -1,6 +1,9 @@
 package model
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestOriginAuthNormalize(t *testing.T) {
 	ok := func(a OriginAuth) {
@@ -15,20 +18,36 @@ func TestOriginAuthNormalize(t *testing.T) {
 			t.Errorf("Normalize(%+v) = nil, want error", a)
 		}
 	}
-	ok(OriginAuth{TokenPrefix: "/alt-php-els", Command: []string{"/opt/livemirror/token-helpers/cln.sh"}})
-	ok(OriginAuth{TokenPrefix: "/alt-php-els/", Command: []string{"/x/h", "--watch"}}) // trailing slash trimmed
+	ok(OriginAuth{TokenPrefixes: []string{"/alt-php-els"}, Command: []string{"/opt/livemirror/token-helpers/cln.sh"}})
+	ok(OriginAuth{TokenPrefixes: []string{"/alt-php-els/", "/alt-ruby-els", "/alt-common"}, Command: []string{"/x/h", "--watch"}})
 
-	bad(OriginAuth{TokenPrefix: "", Command: []string{"/x/h"}})
-	bad(OriginAuth{TokenPrefix: "alt-php-els", Command: []string{"/x/h"}}) // no leading slash
-	bad(OriginAuth{TokenPrefix: "/a//b", Command: []string{"/x/h"}})       // double slash
-	bad(OriginAuth{TokenPrefix: "/alt-php-els"})                           // no command
-	bad(OriginAuth{TokenPrefix: "/alt-php-els", Command: []string{"relative"}})
-	bad(OriginAuth{TokenPrefix: "/alt-php-els", Command: []string{"/x/../h"}}) // not clean
-	bad(OriginAuth{TokenPrefix: "/alt-php-els", Command: []string{"/x/h\n"}})  // newline
+	bad(OriginAuth{TokenPrefixes: nil, Command: []string{"/x/h"}})
+	bad(OriginAuth{TokenPrefixes: []string{"alt-php-els"}, Command: []string{"/x/h"}}) // no leading slash
+	bad(OriginAuth{TokenPrefixes: []string{"/a//b"}, Command: []string{"/x/h"}})       // double slash
+	bad(OriginAuth{TokenPrefixes: []string{"/alt-php-els"}})                           // no command
+	bad(OriginAuth{TokenPrefixes: []string{"/alt-php-els"}, Command: []string{"relative"}})
+	bad(OriginAuth{TokenPrefixes: []string{"/alt-php-els"}, Command: []string{"/x/../h"}}) // not clean
+	bad(OriginAuth{TokenPrefixes: []string{"/alt-php-els"}, Command: []string{"/x/h\n"}})  // newline
+
+	// Duplicates collapse; a mix of good + bad still fails.
+	a := OriginAuth{TokenPrefixes: []string{"/alt-php-els", "/alt-php-els/"}, Command: []string{"/x/h"}}
+	if err := a.Normalize(); err != nil || len(a.TokenPrefixes) != 1 {
+		t.Errorf("dedupe: %v %v", err, a.TokenPrefixes)
+	}
+}
+
+func TestOriginAuthLegacyJSON(t *testing.T) {
+	var a OriginAuth
+	if err := json.Unmarshal([]byte(`{"token_prefix":"/alt-php-els","command":["/x/h"]}`), &a); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.TokenPrefixes) != 1 || a.TokenPrefixes[0] != "/alt-php-els" {
+		t.Fatalf("legacy token_prefix not migrated: %v", a.TokenPrefixes)
+	}
 }
 
 func TestOriginAuthCanonical(t *testing.T) {
-	a := &OriginAuth{TokenPrefix: "/alt-php-els"}
+	a := &OriginAuth{TokenPrefixes: []string{"/alt-php-els"}}
 	cases := []struct {
 		in        string
 		want      string
@@ -50,7 +69,7 @@ func TestOriginAuthCanonical(t *testing.T) {
 }
 
 func TestOriginAuthOriginURL(t *testing.T) {
-	a := &OriginAuth{TokenPrefix: "/alt-php-els"}
+	a := &OriginAuth{TokenPrefixes: []string{"/alt-php-els"}}
 	const origin = "https://repo.alt.tuxcare.com"
 	got := a.OriginURL(origin, "/alt-php-els/rpm/el/10/x.rpm", "AAA.BBB.CCC")
 	want := origin + "/alt-php-els/AAA.BBB.CCC/rpm/el/10/x.rpm"

@@ -104,7 +104,7 @@ func TestRenderOriginAuth(t *testing.T) {
 	s := settings(t, []string{"true"})
 	s.ProxySocket = "/run/livemirror/proxy.sock"
 	m := mirror()
-	m.OriginAuth = &model.OriginAuth{TokenPrefix: "/alt-php-els", Command: []string{"/opt/livemirror/token-helpers/cln.sh"}}
+	m.OriginAuth = &model.OriginAuth{TokenPrefixes: []string{"/alt-php-els", "/alt-ruby-els"}, Command: []string{"/opt/livemirror/token-helpers/cln.sh"}}
 	b, err := Render(s, m)
 	if err != nil {
 		t.Fatal(err)
@@ -113,6 +113,8 @@ func TestRenderOriginAuth(t *testing.T) {
 	for _, want := range []string{
 		"location ^~ /alt-php-els/ {",
 		`rewrite "^/alt-php-els/[^/]+(/.*)?$" "/alt-php-els$1" break;`,
+		"location ^~ /alt-ruby-els/ {",
+		`rewrite "^/alt-ruby-els/[^/]+(/.*)?$" "/alt-ruby-els$1" break;`,
 		"try_files $uri @livemirror_auth;",
 		"location @livemirror_auth {",
 		"proxy_pass http://unix:/run/livemirror/proxy.sock;",

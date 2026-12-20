@@ -280,7 +280,7 @@ func marshalAuth(a *model.OriginAuth) string {
 	if a == nil {
 		return ""
 	}
-	b, _ := json.Marshal(model.OriginAuth{TokenPrefix: a.TokenPrefix, Command: a.Command})
+	b, _ := json.Marshal(model.OriginAuth{TokenPrefixes: a.TokenPrefixes, Command: a.Command})
 	return string(b)
 }
 

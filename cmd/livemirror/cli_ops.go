@@ -602,8 +602,10 @@ func (d *doctor) checkPipeline() {
 		// token segment that nginx strips. Insert a placeholder so the probe
 		// maps back to the stored file instead of being read as the token.
 		probePath := f.Path
-		if m.OriginAuth != nil && m.OriginAuth.UnderPrefix(f.Path) {
-			probePath = m.OriginAuth.TokenPrefix + "/_doctor" + strings.TrimPrefix(f.Path, m.OriginAuth.TokenPrefix)
+		if m.OriginAuth != nil {
+			if pre := m.OriginAuth.MatchPrefix(f.Path); pre != "" {
+				probePath = pre + "/_doctor" + strings.TrimPrefix(f.Path, pre)
+			}
 		}
 		req, _ := http.NewRequest(http.MethodHead, "http://127.0.0.1:"+port+(&url.URL{Path: probePath}).EscapedPath(), nil)
 		req.Host = m.Domains[0]

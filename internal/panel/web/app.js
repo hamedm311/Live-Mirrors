@@ -1412,7 +1412,8 @@ function originAuthCard(m) {
     { sub: 'برای مبدأهایی مثل CloudLinux/TuxCare که توکن را داخل مسیر می‌خواهند؛ میرور با توکن خودتان می‌گیرد' }, body);
   const render = (cfg) => {
     const on = h('input', { type: 'checkbox', checked: cfg.configured });
-    const prefix = h('input', { class: 'input ltr', value: cfg.token_prefix || '', placeholder: '/alt-php-els', spellcheck: 'false' });
+    const prefix = h('textarea', { class: 'input ltr', rows: 3, spellcheck: 'false',
+      placeholder: '/alt-php-els\n/alt-ruby-els\n/alt-common' }, (cfg.token_prefixes || []).join('\n'));
     const cmd = h('input', { class: 'input ltr', value: (cfg.command || []).join(' '),
       placeholder: (cfg.helper_dir || '/opt/livemirror/token-helpers') + '/cln-token.sh', spellcheck: 'false' });
     // The key is write-only: show whether one is stored, let the admin replace it.
@@ -1420,7 +1421,7 @@ function originAuthCard(m) {
       placeholder: cfg.has_secret ? '••••••• (تنظیم‌شده؛ برای تغییر مقدار جدید وارد کنید)' : 'کلید لایسنس (license.key)' });
     const fields = h('div', { class: 'stack', css: { marginTop: '12px' } },
       h('div', { class: 'form-grid' },
-        field('پیشوند مسیر توکن', prefix, 'بخش بعد از این پیشوند، توکن است و در کش حذف می‌شود؛ مثل /alt-php-els'),
+        field('پیشوندهای مسیر توکن (هر کدام یک خط)', prefix, 'بخش بعد از هر پیشوند، توکن است و در کش حذف می‌شود؛ مثل /alt-php-els و /alt-ruby-els و /alt-common'),
         field('برنامهٔ تولید توکن', cmd, 'مسیر مطلق داخل ' + (cfg.helper_dir || '/opt/livemirror/token-helpers'))),
       field('کلید لایسنس', key, 'فقط نوشتنی؛ هیچ‌وقت در پنل یا لاگ نمایش داده نمی‌شود. به برنامهٔ تولید توکن داده می‌شود.'));
     const status = h('div', { class: 'small', css: { marginTop: '8px' } });
@@ -1435,7 +1436,7 @@ function originAuthCard(m) {
     const save = btn('ذخیرهٔ احراز هویت مبدأ', { kind: 'primary', icon: 'check', onclick: () => busy(save, async () => {
       msg.className = 'hidden';
       try {
-        const payload = { token_prefix: prefix.value.trim(), command: cmd.value.trim().split(/\s+/).filter(Boolean) };
+        const payload = { token_prefixes: prefix.value.split('\n').map(x => x.trim()).filter(Boolean), command: cmd.value.trim().split(/\s+/).filter(Boolean) };
         if (key.value) payload.secret = key.value;
         await api('PUT', '/mirrors/' + encodeURIComponent(m.id) + '/origin-auth', payload);
         toast('احراز هویت مبدأ ذخیره شد');

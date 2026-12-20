@@ -180,17 +180,19 @@ server {
 
 {{- if .OriginAuth}}
     # Origin authentication (opt-in): the origin expects a short-lived token as
-    # the first path segment under {{.OriginAuth.TokenPrefix}}. The client's token
-    # is ignored and stripped, so the file is cached without it; misses go to the
+    # the first path segment under each of these prefixes. The client's token is
+    # ignored and stripped, so the file is cached without it; misses go to the
     # daemon, which inserts our own current token and fetches from the origin.
-    location ^~ {{.OriginAuth.TokenPrefix}}/ {
-        rewrite "^{{.OriginAuth.TokenPrefix}}/[^/]+(/.*)?$" "{{.OriginAuth.TokenPrefix}}$1" break;
+{{- range .OriginAuth.TokenPrefixes}}
+    location ^~ {{.}}/ {
+        rewrite "^{{.}}/[^/]+(/.*)?$" "{{.}}$1" break;
         try_files $uri @livemirror_auth;
         add_header X-LiveMirror-Cache HIT always;
 
-        access_log "{{.AccessLog}}" livemirror_main;
-        access_log syslog:server=unix:{{.NotifySocket}},facility=local7,severity=info,tag=livemirror,nohostname livemirror_notify if=$livemirror_hit;
+        access_log "{{$.AccessLog}}" livemirror_main;
+        access_log syslog:server=unix:{{$.NotifySocket}},facility=local7,severity=info,tag=livemirror,nohostname livemirror_notify if=$livemirror_hit;
     }
+{{- end}}
 
     location @livemirror_auth {
         proxy_pass http://unix:{{.ProxySocket}};

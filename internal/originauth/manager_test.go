@@ -137,7 +137,7 @@ func TestSetFingerprintReuse(t *testing.T) {
 		runs++
 		return makeJWT(time.Now().Add(time.Hour)), nil
 	})
-	auth := &model.OriginAuth{TokenPrefix: "/p", Command: []string{"/bin/true"}}
+	auth := &model.OriginAuth{TokenPrefixes: []string{"/p"}, Command: []string{"/bin/true"}}
 	m.Set("x", auth, "key1")
 	m.Set("x", auth, "key1") // same spec: no new provider
 	time.Sleep(50 * time.Millisecond)
