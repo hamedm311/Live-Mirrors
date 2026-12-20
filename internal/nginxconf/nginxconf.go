@@ -120,6 +120,8 @@ type siteData struct {
 	ListenHTTP     []string
 	ListenHTTPS    []string
 	TLS            bool
+	AuthAuto       bool   // origin auth in automatic (prefix-less) mode
+	AuthRewrite    string // nginx regex that strips the JWT token segment
 }
 
 var siteTmpl = template.Must(template.New("site").Parse(`# Managed by LiveMirror. DO NOT EDIT: this file is regenerated from the LiveMirror database.
@@ -180,9 +182,9 @@ server {
 
 {{- if .OriginAuth}}
     # Origin authentication (opt-in): the origin expects a short-lived token as
-    # the first path segment under each of these prefixes. The client's token is
-    # ignored and stripped, so the file is cached without it; misses go to the
-    # daemon, which inserts our own current token and fetches from the origin.
+    # a path segment. The client's token is ignored and stripped, so the file is
+    # cached without it; misses go to the daemon, which inserts our own current
+    # token and fetches from the origin.
 {{- range .OriginAuth.TokenPrefixes}}
     location ^~ {{.}}/ {
         rewrite "^{{.}}/[^/]+(/.*)?$" "{{.}}$1" break;
@@ -214,7 +216,15 @@ server {
     # HITs are reported too (aggregated in memory by the daemon) for LRU
     # eviction and statistics.
     location / {
+{{- if .AuthAuto}}
+        # Automatic origin auth: strip a JWT-shaped token segment (header.payload
+        # .signature) at a fixed position for the cache lookup; misses go to the
+        # daemon. A path whose segment is not a token is served/handled normally.
+        rewrite "{{.AuthRewrite}}" "$1$2" break;
+        try_files $uri @livemirror_auth;
+{{- else}}
         try_files $uri @livemirror_origin;
+{{- end}}
         add_header X-LiveMirror-Cache HIT always;
 
         access_log "{{.AccessLog}}" livemirror_main;
@@ -323,6 +333,13 @@ func Render(s Settings, m model.Mirror) ([]byte, error) {
 		ListenHTTP:     s.ListenHTTP,
 		ListenHTTPS:    s.ListenHTTPS,
 		TLS:            m.TLSCert != "" && len(s.ListenHTTPS) > 0,
+	}
+	if m.OriginAuth != nil && m.OriginAuth.Auto() {
+		d.AuthAuto = true
+		// Keep (TokenSegment-1) leading segments, then strip a JWT-shaped segment.
+		lead := strings.Repeat("/[^/]+", m.OriginAuth.TokenSegment-1)
+		const jwt = `[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`
+		d.AuthRewrite = "^(" + lead + ")/" + jwt + "(/.*)$"
 	}
 	var buf bytes.Buffer
 	if err := siteTmpl.Execute(&buf, d); err != nil {

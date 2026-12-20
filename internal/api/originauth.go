@@ -17,6 +17,7 @@ import (
 type originAuthView struct {
 	Configured    bool               `json:"configured"`
 	TokenPrefixes []string           `json:"token_prefixes"`
+	TokenSegment  int                `json:"token_segment"`
 	Command       []string           `json:"command"`
 	HasSecret     bool               `json:"has_secret"`
 	HelperDir     string             `json:"helper_dir"`
@@ -33,6 +34,7 @@ func (s *Server) getOriginAuth(w http.ResponseWriter, r *http.Request) {
 	if m.OriginAuth != nil {
 		v.Configured = true
 		v.TokenPrefixes = m.OriginAuth.TokenPrefixes
+		v.TokenSegment = m.OriginAuth.TokenSegment
 		v.Command = m.OriginAuth.Command
 		v.HasSecret = m.OriginAuthSecret != ""
 		if s.TokenStatus != nil {
@@ -47,6 +49,7 @@ func (s *Server) getOriginAuth(w http.ResponseWriter, r *http.Request) {
 // stored key is kept; when it is an empty string the key is cleared.
 type originAuthInput struct {
 	TokenPrefixes []string `json:"token_prefixes"`
+	TokenSegment  int      `json:"token_segment"`
 	Command       []string `json:"command"`
 	Secret        *string  `json:"secret"`
 }
@@ -64,7 +67,7 @@ func (s *Server) setOriginAuth(w http.ResponseWriter, r *http.Request) {
 		if err := s.validateHelper(in.Command); err != nil {
 			return err
 		}
-		auth := &model.OriginAuth{TokenPrefixes: in.TokenPrefixes, Command: in.Command}
+		auth := &model.OriginAuth{TokenPrefixes: in.TokenPrefixes, TokenSegment: in.TokenSegment, Command: in.Command}
 		m.OriginAuth = auth
 		if in.Secret != nil {
 			m.OriginAuthSecret = *in.Secret

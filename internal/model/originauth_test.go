@@ -21,7 +21,7 @@ func TestOriginAuthNormalize(t *testing.T) {
 	ok(OriginAuth{TokenPrefixes: []string{"/alt-php-els"}, Command: []string{"/opt/livemirror/token-helpers/cln.sh"}})
 	ok(OriginAuth{TokenPrefixes: []string{"/alt-php-els/", "/alt-ruby-els", "/alt-common"}, Command: []string{"/x/h", "--watch"}})
 
-	bad(OriginAuth{TokenPrefixes: nil, Command: []string{"/x/h"}})
+	ok(OriginAuth{TokenPrefixes: nil, Command: []string{"/x/h"}})                      // automatic mode (no prefixes)
 	bad(OriginAuth{TokenPrefixes: []string{"alt-php-els"}, Command: []string{"/x/h"}}) // no leading slash
 	bad(OriginAuth{TokenPrefixes: []string{"/a//b"}, Command: []string{"/x/h"}})       // double slash
 	bad(OriginAuth{TokenPrefixes: []string{"/alt-php-els"}})                           // no command
@@ -65,6 +65,39 @@ func TestOriginAuthCanonical(t *testing.T) {
 		if got != c.want || under != c.wantUnder {
 			t.Errorf("Canonical(%q) = %q,%v want %q,%v", c.in, got, under, c.want, c.wantUnder)
 		}
+	}
+}
+
+func TestOriginAuthAutoMode(t *testing.T) {
+	a := &OriginAuth{Command: []string{"/x/h"}} // no prefixes -> auto
+	if err := a.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if !a.Auto() || a.TokenSegment != 2 {
+		t.Fatalf("auto=%v segment=%d", a.Auto(), a.TokenSegment)
+	}
+	// Strip the 2nd segment (the token), whatever it is.
+	if c, ok := a.Canonical("/alt-ruby-els/eyJ.payload.sig/deb/debian/10/x.deb"); !ok || c != "/alt-ruby-els/deb/debian/10/x.deb" {
+		t.Fatalf("Canonical auto = %q %v", c, ok)
+	}
+	// Too shallow: no token.
+	if _, ok := a.Canonical("/robots.txt"); ok {
+		t.Fatalf("shallow path treated as token path")
+	}
+	// Insert our token back at position 2.
+	if got := a.OriginURL("https://o", "/alt-ruby-els/deb/debian/10/x.deb", "A.B.C"); got != "https://o/alt-ruby-els/A.B.C/deb/debian/10/x.deb" {
+		t.Fatalf("OriginURL auto = %q", got)
+	}
+	// TokenSegment=1: token is the first segment.
+	b := &OriginAuth{Command: []string{"/x/h"}, TokenSegment: 1}
+	if err := b.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if c, ok := b.Canonical("/A.B.C/pool/x.deb"); !ok || c != "/pool/x.deb" {
+		t.Fatalf("Canonical seg1 = %q %v", c, ok)
+	}
+	if got := b.OriginURL("https://o", "/pool/x.deb", "A.B.C"); got != "https://o/A.B.C/pool/x.deb" {
+		t.Fatalf("OriginURL seg1 = %q", got)
 	}
 }
 

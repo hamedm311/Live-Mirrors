@@ -136,3 +136,30 @@ func TestRenderOriginAuth(t *testing.T) {
 		t.Error("expected error rendering origin-auth mirror without a proxy socket")
 	}
 }
+
+func TestRenderOriginAuthAuto(t *testing.T) {
+	s := settings(t, []string{"true"})
+	s.ProxySocket = "/run/livemirror/proxy.sock"
+	m := mirror()
+	m.OriginAuth = &model.OriginAuth{Command: []string{"/opt/livemirror/token-helpers/cln.sh"}} // no prefixes -> auto
+	if err := m.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := Render(s, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(b)
+	for _, want := range []string{
+		`rewrite "^(/[^/]+)/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(/.*)$" "$1$2" break;`,
+		"try_files $uri @livemirror_auth;",
+		"location @livemirror_auth {",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("auto config missing %q", want)
+		}
+	}
+	if strings.Contains(out, "location ^~ /") && strings.Contains(out, "els/ {") {
+		t.Errorf("auto mode should not render prefix locations")
+	}
+}

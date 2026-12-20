@@ -1413,15 +1413,18 @@ function originAuthCard(m) {
   const render = (cfg) => {
     const on = h('input', { type: 'checkbox', checked: cfg.configured });
     const prefix = h('textarea', { class: 'input ltr', rows: 3, spellcheck: 'false',
-      placeholder: '/alt-php-els\n/alt-ruby-els\n/alt-common' }, (cfg.token_prefixes || []).join('\n'));
+      placeholder: 'خالی = تشخیص خودکار\nیا: /alt-php-els\n/alt-ruby-els' }, (cfg.token_prefixes || []).join('\n'));
+    const seg = h('input', { class: 'input ltr sm', type: 'number', min: 1, max: 8, value: cfg.token_segment || 2 });
     const cmd = h('input', { class: 'input ltr', value: (cfg.command || []).join(' '),
       placeholder: (cfg.helper_dir || '/opt/livemirror/token-helpers') + '/cln-token.sh', spellcheck: 'false' });
     // The key is write-only: show whether one is stored, let the admin replace it.
     const key = h('input', { class: 'input ltr', type: 'password', autocomplete: 'off', spellcheck: 'false',
       placeholder: cfg.has_secret ? '••••••• (تنظیم‌شده؛ برای تغییر مقدار جدید وارد کنید)' : 'کلید لایسنس (license.key)' });
     const fields = h('div', { class: 'stack', css: { marginTop: '12px' } },
+      field('پیشوندهای مسیر توکن (اختیاری، هر کدام یک خط)', prefix,
+        'خالی بگذارید تا توکن خودکار (با شکل JWT) تشخیص داده شود — برای مبدأهایی مثل TuxCare که مسیرشان /<محصول>/<توکن>/… است و نیازی به فهرست‌کردن نیست. یا پیشوندها را دستی بدهید؛ مثل /alt-php-els'),
       h('div', { class: 'form-grid' },
-        field('پیشوندهای مسیر توکن (هر کدام یک خط)', prefix, 'بخش بعد از هر پیشوند، توکن است و در کش حذف می‌شود؛ مثل /alt-php-els و /alt-ruby-els و /alt-common'),
+        field('جایگاه توکن در مسیر (حالت خودکار)', seg, 'توکن چندمین بخش مسیر است؛ پیش‌فرض ۲ یعنی /<محصول>/<توکن>/… . فقط وقتی پیشوندی نداده‌اید استفاده می‌شود.'),
         field('برنامهٔ تولید توکن', cmd, 'مسیر مطلق داخل ' + (cfg.helper_dir || '/opt/livemirror/token-helpers'))),
       field('کلید لایسنس', key, 'فقط نوشتنی؛ هیچ‌وقت در پنل یا لاگ نمایش داده نمی‌شود. به برنامهٔ تولید توکن داده می‌شود.'));
     const status = h('div', { class: 'small', css: { marginTop: '8px' } });
@@ -1436,7 +1439,7 @@ function originAuthCard(m) {
     const save = btn('ذخیرهٔ احراز هویت مبدأ', { kind: 'primary', icon: 'check', onclick: () => busy(save, async () => {
       msg.className = 'hidden';
       try {
-        const payload = { token_prefixes: prefix.value.split('\n').map(x => x.trim()).filter(Boolean), command: cmd.value.trim().split(/\s+/).filter(Boolean) };
+        const payload = { token_prefixes: prefix.value.split('\n').map(x => x.trim()).filter(Boolean), token_segment: Number(seg.value) || 2, command: cmd.value.trim().split(/\s+/).filter(Boolean) };
         if (key.value) payload.secret = key.value;
         await api('PUT', '/mirrors/' + encodeURIComponent(m.id) + '/origin-auth', payload);
         toast('احراز هویت مبدأ ذخیره شد');

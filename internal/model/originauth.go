@@ -30,7 +30,14 @@ type OriginAuth struct {
 	// token, e.g. ["/alt-php-els", "/alt-ruby-els"]. A request <prefix>/<tok>/x
 	// is served from the canonical path <prefix>/x and fetched as
 	// <prefix>/<ourtoken>/x.
+	//
+	// When empty, the mirror works in automatic mode: the token is detected by
+	// its JWT shape at a fixed position (TokenSegment), so no prefix has to be
+	// listed. This fits origins where every path is /<product>/<TOKEN>/...
 	TokenPrefixes []string `json:"token_prefixes"`
+	// TokenSegment is the 1-based path position of the token in automatic mode
+	// (0 means the default, 2: the second segment, e.g. /alt-php-els/<TOKEN>/...).
+	TokenSegment int `json:"token_segment,omitempty"`
 	// Command is the argv of a helper that prints one current token to stdout.
 	// The license key is handed to it out of band (never on the command line).
 	Command []string `json:"command"`
@@ -47,6 +54,7 @@ func (a *OriginAuth) UnmarshalJSON(b []byte) error {
 	var r struct {
 		TokenPrefix   string   `json:"token_prefix"`
 		TokenPrefixes []string `json:"token_prefixes"`
+		TokenSegment  int      `json:"token_segment"`
 		Command       []string `json:"command"`
 		HasSecret     bool     `json:"has_secret"`
 	}
@@ -57,9 +65,22 @@ func (a *OriginAuth) UnmarshalJSON(b []byte) error {
 	if r.TokenPrefix != "" {
 		a.TokenPrefixes = append(a.TokenPrefixes, r.TokenPrefix)
 	}
+	a.TokenSegment = r.TokenSegment
 	a.Command = r.Command
 	a.HasSecret = r.HasSecret
 	return nil
+}
+
+// Auto reports whether the token is found by position + JWT shape (no prefixes).
+func (a *OriginAuth) Auto() bool { return len(a.TokenPrefixes) == 0 }
+
+// seg is the 1-based token position in automatic mode, defaulting to 2 so paths
+// loaded from storage before Normalize never produce a bad index.
+func (a *OriginAuth) seg() int {
+	if a.TokenSegment < 1 {
+		return 2
+	}
+	return a.TokenSegment
 }
 
 // Normalize validates and canonicalises the auth config.
@@ -81,11 +102,19 @@ func (a *OriginAuth) Normalize() error {
 		prefixes = append(prefixes, p)
 	}
 	a.TokenPrefixes = prefixes
-	switch {
-	case len(prefixes) == 0:
-		errs = append(errs, errors.New("at least one token prefix is required (e.g. /alt-php-els)"))
-	case len(prefixes) > 50:
+	if len(prefixes) > 50 {
 		errs = append(errs, errors.New("at most 50 token prefixes"))
+	}
+	if len(prefixes) == 0 {
+		// Automatic mode: the token is the TokenSegment-th path segment.
+		if a.TokenSegment == 0 {
+			a.TokenSegment = 2
+		}
+		if a.TokenSegment < 1 || a.TokenSegment > 8 {
+			errs = append(errs, errors.New("token_segment must be between 1 and 8"))
+		}
+	} else {
+		a.TokenSegment = 0 // not used in prefix mode
 	}
 
 	var cmd []string
@@ -121,19 +150,34 @@ func (a *OriginAuth) matchPrefix(p string) string {
 	return best
 }
 
-// UnderPrefix reports whether a path belongs to one of the token prefixes.
-func (a *OriginAuth) UnderPrefix(p string) bool { return a.matchPrefix(p) != "" }
+// UnderPrefix reports whether a path carries (or should carry) a token: under a
+// configured prefix, or — in automatic mode — deep enough to hold the token at
+// TokenSegment.
+func (a *OriginAuth) UnderPrefix(p string) bool {
+	if a.Auto() {
+		return len(splitPath(p)) >= a.seg()
+	}
+	return a.matchPrefix(p) != ""
+}
 
 // MatchPrefix returns the longest configured prefix that p is under, or "".
 func (a *OriginAuth) MatchPrefix(p string) string { return a.matchPrefix(p) }
 
 // Canonical strips the token segment from a client request path, returning the
-// path the file is cached under. ok is false when the path is under none of the
-// prefixes (such a request is proxied to the origin with no token).
+// path the file is cached under. ok is false when the path carries no token
+// (outside all prefixes, or too shallow in automatic mode).
 //
-//	/alt-php-els/<token>/rpm/x  ->  /alt-php-els/rpm/x
-//	/alt-php-els/<token>        ->  /alt-php-els
+//	prefix mode:    /alt-php-els/<token>/rpm/x -> /alt-php-els/rpm/x
+//	automatic mode: /alt-php-els/<token>/rpm/x -> /alt-php-els/rpm/x (2nd segment)
 func (a *OriginAuth) Canonical(reqPath string) (string, bool) {
+	if a.Auto() {
+		segs := splitPath(reqPath)
+		if len(segs) <= a.seg() { // need a token segment and content after it
+			return reqPath, false
+		}
+		out := append(append([]string{}, segs[:a.seg()-1]...), segs[a.seg():]...)
+		return "/" + strings.Join(out, "/"), true
+	}
 	pre := a.matchPrefix(reqPath)
 	if pre == "" {
 		return reqPath, false
@@ -150,14 +194,36 @@ func (a *OriginAuth) Canonical(reqPath string) (string, bool) {
 }
 
 // OriginURL builds the absolute origin URL for a canonical path, inserting the
-// current token right after the matching prefix. A path outside all prefixes is
-// fetched with no token.
+// current token at the matching prefix (prefix mode) or at TokenSegment
+// (automatic mode). A path that carries no token is fetched unchanged.
 func (a *OriginAuth) OriginURL(origin, canonical, token string) string {
 	full := canonical
-	if pre := a.matchPrefix(canonical); pre != "" && token != "" {
-		full = pre + "/" + token + strings.TrimPrefix(canonical, pre)
+	switch {
+	case token == "":
+	case a.Auto():
+		segs := splitPath(canonical)
+		if len(segs) >= a.seg() {
+			out := append(append([]string{}, segs[:a.seg()-1]...), token)
+			out = append(out, segs[a.seg()-1:]...)
+			full = "/" + strings.Join(out, "/")
+		}
+	default:
+		if pre := a.matchPrefix(canonical); pre != "" {
+			full = pre + "/" + token + strings.TrimPrefix(canonical, pre)
+		}
 	}
 	return origin + (&url.URL{Path: full}).EscapedPath()
+}
+
+// splitPath splits a path into its non-empty segments.
+func splitPath(p string) []string {
+	var out []string
+	for _, s := range strings.Split(p, "/") {
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // ValidToken reports whether s has the shape of a JWT (three base64url parts).
