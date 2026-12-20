@@ -187,8 +187,27 @@ server {
     # downloads the file in the background into the same path under root.
     location @livemirror_origin {
         proxy_pass $lm_origin$request_uri;
-        proxy_http_version 1.1;
         proxy_set_header Host "{{.OriginHost}}";
+        proxy_ssl_name "{{.OriginHostname}}";
+        proxy_redirect "{{.OriginBase}}/" /;
+{{- template "proxy" .}}
+    }
+
+    # The origin redirected (often to a CDN with a signed, short-lived URL
+    # the client may not be able to reach): follow it here, so the client
+    # gets the file from this server and LiveMirror is notified (the last
+    # upstream status is 200).
+    location @livemirror_redirect {
+        set $lm_redirect $upstream_http_location;
+        if ($lm_redirect !~* "^https?://") {
+            set $lm_redirect $lm_origin$lm_redirect;
+        }
+        proxy_pass $lm_redirect;
+{{- template "proxy" .}}
+    }
+}
+{{define "proxy"}}
+        proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Accept-Encoding "";
         proxy_set_header Cookie "";
@@ -196,7 +215,6 @@ server {
         proxy_set_header Referer "";
 
         proxy_ssl_server_name on;
-        proxy_ssl_name "{{.OriginHostname}}";
         proxy_ssl_verify on;
         proxy_ssl_verify_depth 4;
         proxy_ssl_trusted_certificate "{{.TrustedCA}}";
@@ -208,7 +226,10 @@ server {
         proxy_read_timeout 120s;
         proxy_buffering on;
         proxy_max_temp_file_size 0;
-        proxy_redirect "{{.OriginBase}}/" /;
+
+        proxy_intercept_errors on;
+        recursive_error_pages on;
+        error_page 301 302 303 307 308 = @livemirror_redirect;
 
         proxy_hide_header Set-Cookie;
         proxy_hide_header Strict-Transport-Security;
@@ -222,8 +243,7 @@ server {
 
         access_log "{{.AccessLog}}" livemirror_main;
         access_log syslog:server=unix:{{.NotifySocket}},facility=local7,severity=info,tag=livemirror,nohostname livemirror_notify if=$livemirror_notify;
-    }
-}
+{{- end}}
 `))
 
 // FileName is the config file of a mirror inside SitesDir.
