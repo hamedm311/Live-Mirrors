@@ -21,6 +21,7 @@
   "disk": {
     "min_free": "2G",
     "min_free_percent": 5,
+    "max_reserve": "100G",
     "check_interval": "1m",
     "evict_min_age": "10m"
   },

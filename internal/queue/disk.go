@@ -38,9 +38,18 @@ func statFS(path string) (fsInfo, error) {
 	return fsInfo{dev: uint64(st.Dev), free: int64(sf.Bavail) * sf.Bsize, total: int64(sf.Blocks) * sf.Bsize}, nil
 }
 
-// reserveFor is the free space that must remain on a filesystem.
+// reserveFor is the free space that must remain on a filesystem:
+// max(min_free, min(percent of the filesystem, max_reserve)).
 func (m *Manager) reserveFor(total int64) int64 {
-	return max(m.cfg.Disk.MinFree, int64(float64(total)*m.cfg.Disk.MinFreePercent/100))
+	return reserveFor(total, m.cfg.Disk)
+}
+
+func reserveFor(total int64, d DiskConfig) int64 {
+	pct := int64(float64(total) * d.MinFreePercent / 100)
+	if d.MaxReserve > 0 {
+		pct = min(pct, d.MaxReserve)
+	}
+	return max(d.MinFree, pct)
 }
 
 // mirrorsOnDev lists the mirrors whose root lives on filesystem dev.

@@ -50,6 +50,7 @@ type Config struct {
 type DiskConfig struct {
 	MinFree        int64
 	MinFreePercent float64
+	MaxReserve     int64 // caps the percentage part; 0 = no cap
 	CheckInterval  time.Duration
 	EvictMinAge    time.Duration
 }

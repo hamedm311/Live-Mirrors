@@ -118,10 +118,13 @@ type CertsConfig struct {
 }
 
 type DiskConfig struct {
-	// Keep at least max(min_free, min_free_percent of the filesystem) free on
-	// every filesystem holding a mirror root; LRU files are evicted otherwise.
+	// Keep at least max(min_free, min(min_free_percent of the filesystem,
+	// max_reserve)) free on every filesystem holding a mirror root; LRU
+	// files are evicted otherwise. max_reserve keeps the percentage sane on
+	// very large disks (5% of 16 TiB would be 820 GiB); 0 = no cap.
 	MinFree        Size     `json:"min_free"`
 	MinFreePercent float64  `json:"min_free_percent"`
+	MaxReserve     Size     `json:"max_reserve"`
 	CheckInterval  Duration `json:"check_interval"`
 	// Files fetched more recently than this are never evicted.
 	EvictMinAge Duration `json:"evict_min_age"`
@@ -180,6 +183,7 @@ func Default() Config {
 		Disk: DiskConfig{
 			MinFree:        2 << 30,
 			MinFreePercent: 5,
+			MaxReserve:     100 << 30,
 			CheckInterval:  Duration{time.Minute},
 			EvictMinAge:    Duration{10 * time.Minute},
 		},
@@ -269,6 +273,9 @@ func (c Config) Validate() error {
 	}
 	if c.Queue.RevalidateWorkers < 1 || c.Queue.RevalidateWorkers > 64 {
 		errs = append(errs, errors.New("queue.revalidate_workers must be between 1 and 64"))
+	}
+	if c.Disk.MaxReserve < 0 {
+		errs = append(errs, errors.New("disk.max_reserve must be >= 0 (0 = no cap)"))
 	}
 	if c.Disk.MinFree < 0 || c.Disk.MinFreePercent < 0 || c.Disk.MinFreePercent > 90 {
 		errs = append(errs, errors.New("disk.min_free must be >= 0 and disk.min_free_percent between 0 and 90"))

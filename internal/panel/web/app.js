@@ -2239,7 +2239,7 @@ async function pageSettings(ctx) {
     ['اعتبار نشست / بیکاری', `${sys.session_ttl || '—'} / ${sys.idle_timeout || '—'}`],
     ['تعداد دانلودگر', sys.workers], ['دانلودگر بازبینی', sys.revalidate_wks], ['حداکثر تلاش', sys.max_attempts],
     ['کش منفی', sys.negative_ttl], ['پهنای باند کل', sys.max_bandwidth ? fmtRate(sys.max_bandwidth) : 'نامحدود'],
-    ['حداقل فضای آزاد', `${fmtBytes(sys.disk_min_free)} یا ${sys.disk_min_pct}٪`], ['حداقل سن برای حذف', sys.evict_min_age],
+    ['حداقل فضای آزاد', `${fmtBytes(sys.disk_min_free)} یا ${sys.disk_min_pct}٪` + (sys.disk_max_rsv > 0 ? ` (حداکثر ${fmtBytes(sys.disk_max_rsv)})` : '')], ['حداقل سن برای حذف', sys.evict_min_age],
     ['فایل پیکربندی', sys.config_path], ['پایگاه داده', sys.db_path], ['پیکربندی nginx', sys.nginx_sites],
   ].filter(([, v]) => v !== undefined && v !== null && v !== '');
   const sysBox = h('dl', { class: 'kv' }, sysRows.map(([k, v]) => [h('dt', null, k),

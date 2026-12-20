@@ -77,6 +77,7 @@ func cmdServe(g globals, args []string) error {
 		Disk: queue.DiskConfig{
 			MinFree:        int64(cfg.Disk.MinFree),
 			MinFreePercent: cfg.Disk.MinFreePercent,
+			MaxReserve:     int64(cfg.Disk.MaxReserve),
 			CheckInterval:  cfg.Disk.CheckInterval.Duration,
 			EvictMinAge:    cfg.Disk.EvictMinAge.Duration,
 		},
@@ -162,6 +163,7 @@ func cmdServe(g globals, args []string) error {
 			"max_bandwidth":  int64(cfg.Download.MaxBandwidth),
 			"disk_min_free":  int64(cfg.Disk.MinFree),
 			"disk_min_pct":   cfg.Disk.MinFreePercent,
+			"disk_max_rsv":   int64(cfg.Disk.MaxReserve),
 			"evict_min_age":  cfg.Disk.EvictMinAge.String(),
 			"nginx_sites":    cfg.Nginx.SitesDir,
 			"notify_socket":  cfg.NotifySocket,

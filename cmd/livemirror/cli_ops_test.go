@@ -1,9 +1,14 @@
 package main
 
 import (
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"livemirror/internal/model"
 )
 
 func TestBlockedFor(t *testing.T) {
@@ -56,5 +61,33 @@ func TestNginxUserRe(t *testing.T) {
 		if got != want {
 			t.Errorf("%q: got %q, want %q", conf, got, want)
 		}
+	}
+}
+
+func TestCheckRouting(t *testing.T) {
+	acme := t.TempDir()
+	// "LiveMirror": serves the ACME webroot; "other site": answers 404.
+	ours := httptest.NewServer(http.StripPrefix("/", http.FileServer(http.Dir(acme))))
+	defer ours.Close()
+	other := httptest.NewServer(http.NotFoundHandler())
+	defer other.Close()
+	portOf := func(s *httptest.Server) string { _, p, _ := net.SplitHostPort(s.Listener.Addr().String()); return p }
+
+	m := model.Mirror{ID: "m1", Domains: []string{"mirror.example.com"}, Enabled: true}
+	for _, c := range []struct {
+		srv  *httptest.Server
+		want string
+	}{{ours, "ok"}, {other, "fail"}} {
+		d := &doctor{root: true}
+		d.cfg.Nginx.AcmeRoot = acme
+		d.cfg.Nginx.ListenHTTP = []string{portOf(c.srv)}
+		d.cfg.Nginx.ListenHTTPS = []string{"443"}
+		d.checkRouting("mirror m1", m)
+		if len(d.results) != 2 || d.results[0].Status != c.want || d.results[1].Status != "warn" {
+			t.Errorf("%s: %+v", c.want, d.results)
+		}
+	}
+	if e, _ := os.ReadDir(filepath.Join(acme, ".well-known", "acme-challenge")); len(e) != 0 {
+		t.Errorf("probe file left behind: %v", e)
 	}
 }

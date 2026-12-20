@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -215,11 +216,12 @@ type checkResult struct {
 }
 
 type doctor struct {
-	g       globals
-	c       *client.Client
-	cfg     config.Config
-	results []checkResult
-	root    bool
+	nginxWarnings string // output of nginx -t ("conflicting server name" ...)
+	g             globals
+	c             *client.Client
+	cfg           config.Config
+	results       []checkResult
+	root          bool
 }
 
 func (d *doctor) add(status, area, detail, hint string) {
@@ -400,10 +402,12 @@ func (d *doctor) checkNginx() {
 	if !d.root {
 		return
 	}
-	if out, err := run("nginx", "-t"); err != nil {
+	out, err := run("nginx", "-t")
+	if err != nil {
 		d.fail("nginx", "fix the reported file", "nginx -t failed: %s", lastLine(out))
 		return
 	}
+	d.nginxWarnings = out
 	full, err := run("nginx", "-T")
 	if err != nil {
 		return
@@ -515,6 +519,7 @@ func (d *doctor) checkMirrors() {
 				d.warn(area, "free space or set a quota", "only %s free on the filesystem of %s", units.FormatBytes(dk.FSFree), m.Root)
 			}
 		}
+		d.checkRouting(area, m.Mirror)
 		// DNS
 		for _, dom := range m.Domains {
 			addrs, err := net.LookupHost(dom)
@@ -1031,6 +1036,104 @@ func blockedFor(root string, uid int, gids map[int]bool) string {
 	}
 	if fi, err := os.Stat(p); err == nil && !allowed(fi, 0o4) {
 		return p
+	}
+	return ""
+}
+
+// checkRouting verifies that nginx hands requests for each domain of the
+// mirror to the LiveMirror server block, and not to another site of the
+// same server (an older config for the domain, a default_server, or any
+// HTTPS site while the mirror has no certificate). A random probe file in
+// the ACME webroot is served only by LiveMirror's server blocks.
+func (d *doctor) checkRouting(area string, m model.Mirror) {
+	if !d.root || !m.Enabled {
+		return
+	}
+	dir := filepath.Join(d.cfg.Nginx.AcmeRoot, ".well-known", "acme-challenge")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	name := fmt.Sprintf("livemirror-doctor-%d", time.Now().UnixNano())
+	token := name + "-ok"
+	f := filepath.Join(dir, name)
+	if err := os.WriteFile(f, []byte(token), 0o644); err != nil {
+		return
+	}
+	defer os.Remove(f)
+
+	port := func(listen []string, def string) string {
+		if len(listen) == 0 {
+			return ""
+		}
+		p := strings.TrimPrefix(listen[0], "*:")
+		if _, pp, err := net.SplitHostPort(p); err == nil {
+			p = pp
+		}
+		if p == "" {
+			p = def
+		}
+		return p
+	}
+	probe := func(scheme, p, domain string) (bool, string) {
+		dialer := &net.Dialer{Timeout: 5 * time.Second}
+		hc := &http.Client{Timeout: 10 * time.Second,
+			Transport: &http.Transport{
+				DialContext: func(c context.Context, network, _ string) (net.Conn, error) {
+					return dialer.DialContext(c, network, net.JoinHostPort("127.0.0.1", p))
+				},
+				// Routing is checked here, not the certificate.
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: domain},
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := hc.Get(scheme + "://" + domain + "/.well-known/acme-challenge/" + name)
+		if err != nil {
+			return false, err.Error()
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK && strings.TrimSpace(string(body)) == token {
+			return true, ""
+		}
+		return false, fmt.Sprintf("answered %d%s", resp.StatusCode, serverHint(resp))
+	}
+	for _, dom := range m.Domains {
+		conflict := strings.Contains(d.nginxWarnings, `conflicting server name "`+dom+`"`)
+		if p := port(d.cfg.Nginx.ListenHTTP, "80"); p != "" {
+			if ok, why := probe("http", p, dom); ok {
+				d.ok(area, "http://%s reaches LiveMirror", dom)
+			} else {
+				hint := "another nginx site serves " + dom + ": remove it from that site's server_name (grep -rn '" + dom + "' /etc/nginx/), then nginx -t && systemctl reload nginx"
+				if conflict {
+					why += "; nginx -t: conflicting server name"
+				}
+				d.fail(area, hint, "http://%s is answered by another nginx site, not LiveMirror (%s)", dom, why)
+			}
+		}
+		p := port(d.cfg.Nginx.ListenHTTPS, "443")
+		if p == "" {
+			continue
+		}
+		if m.TLSCert == "" {
+			d.warn(area, "issue it in the panel (mirror → SSL) or: livemirror mirror cert "+m.ID+" issue",
+				"https://%s has no LiveMirror certificate yet: HTTPS requests go to another site of this server and are not mirrored", dom)
+			continue
+		}
+		if ok, why := probe("https", p, dom); ok {
+			d.ok(area, "https://%s reaches LiveMirror", dom)
+		} else {
+			d.fail(area, "another nginx site serves "+dom+" on HTTPS: grep -rn '"+dom+"' /etc/nginx/",
+				"https://%s is answered by another nginx site, not LiveMirror (%s)", dom, why)
+		}
+	}
+}
+
+// serverHint names what answered, when the response says so.
+func serverHint(resp *http.Response) string {
+	if c := resp.Header.Get("X-LiveMirror-Cache"); c != "" {
+		return ", LiveMirror header present"
+	}
+	if s := resp.Header.Get("Server"); s != "" {
+		return ", Server: " + s
 	}
 	return ""
 }
