@@ -84,7 +84,7 @@ const ICONS = {
 };
 
 function icon(name) {
-  return svg('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2,
+  return svg('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5,
     'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' },
   svg('path', { d: ICONS[name] || '' }));
 }
@@ -110,9 +110,11 @@ async function busy(button, fn) {
 // Numbers inside Persian text use Persian digits; technical values (sizes,
 // rates, IPs, paths, versions) stay Latin and are bidi-isolated so "24.8 MiB"
 // never flips to "MiB 24.8" inside right-to-left text.
-const nf = new Intl.NumberFormat('fa-IR');
-const pf = new Intl.NumberFormat('fa-IR', { style: 'percent', maximumFractionDigits: 1 });
-const rtf = new Intl.RelativeTimeFormat('fa', { numeric: 'auto' });
+// Latin digits everywhere (sizes, IPs, versions are Latin anyway); Jalali dates.
+const LOC = 'fa-IR-u-nu-latn';
+const nf = new Intl.NumberFormat(LOC);
+const pf = new Intl.NumberFormat(LOC, { style: 'percent', maximumFractionDigits: 1 });
+const rtf = new Intl.RelativeTimeFormat('fa-u-nu-latn', { numeric: 'auto' });
 const LRI = '\u2066', PDI = '\u2069';
 
 function fmtNum(n) { return nf.format(n || 0); }
@@ -142,11 +144,11 @@ function validDate(v) { const d = toDate(v); return v && !isNaN(d) && d.getFullY
 
 function fmtDate(v) {
   if (!validDate(v)) return '—';
-  return toDate(v).toLocaleString('fa-IR', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return toDate(v).toLocaleString(LOC, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 function fmtTime(v) {
-  return validDate(v) ? toDate(v).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—';
+  return validDate(v) ? toDate(v).toLocaleTimeString(LOC, { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—';
 }
 
 function fmtRel(v) {
@@ -529,7 +531,7 @@ function renderLogin(notice) {
           codeField.classList.remove('hidden');
           codeIn.focus();
           msg.className = 'alert';
-          msg.textContent = 'ورود دومرحله‌ای فعال است؛ کد ۶ رقمی برنامه احراز هویت را وارد کنید.';
+          msg.textContent = 'ورود دومرحله‌ای فعال است؛ کد 6 رقمی برنامه احراز هویت را وارد کنید.';
           return;
         }
         msg.className = 'alert bad';
@@ -559,9 +561,9 @@ function renderLogin(notice) {
 function brand() {
   return h('div', { class: 'brand' },
     svg('svg', { class: 'brand-mark', viewBox: '0 0 32 32', 'aria-hidden': 'true' },
-      svg('rect', { width: 32, height: 32, rx: 8, fill: '#4f46e5' }),
-      svg('path', { d: 'M9 11h14M9 16h14M9 21h9', stroke: '#fff', 'stroke-width': 2.6, 'stroke-linecap': 'round' }),
-      svg('circle', { cx: 23, cy: 21, r: 2.6, fill: '#34d399' })),
+      svg('rect', { class: 'bm-tile', width: 32, height: 32, rx: 8 }),
+      svg('path', { class: 'bm-lines', d: 'M9 11h14M9 16h14M9 21h9', fill: 'none', 'stroke-width': 2.6, 'stroke-linecap': 'round' }),
+      svg('circle', { class: 'bm-dot', cx: 23, cy: 21, r: 2.6 })),
     h('div', null, h('b', null, 'LiveMirror'), h('small', null, 'پنل مدیریت میرور')));
 }
 
@@ -707,7 +709,7 @@ function progressBar(done, total) {
     'aria-valuemin': 0, 'aria-valuemax': 100 }, bar);
   if (total > 0) {
     const p = Math.min(100, (done / total) * 100);
-    bar.style.width = p.toFixed(1) + '%';
+    bar.style.transform = `scaleX(${(p / 100).toFixed(4)})`;
     wrap.setAttribute('aria-valuenow', p.toFixed(0));
   }
   return wrap;
@@ -748,7 +750,7 @@ function trafficChart(days) {
     const every = Math.max(1, Math.ceil(46 / band));
     days.forEach((d, i) => {
       if ((days.length - 1 - i) % every) return;
-      axis.append(svg('text', { x: ml + band * i + band / 2, y: H - 8, 'text-anchor': 'middle' }, shortDay(d.day)));
+      axis.append(svg('text', { class: 'day', x: ml + band * i + band / 2, y: H - 8, 'text-anchor': 'middle' }, shortDay(d.day)));
     });
     root.append(axis);
 
@@ -772,9 +774,9 @@ function trafficChart(days) {
         hover.classList.add('on');
         replace(tip,
           h('div', { class: 't-title' }, longDay(d.day)),
-          h('div', { class: 't-row' }, h('i', { class: 's1' }), 'از دیسک', h('b', null, fmtBytes(d.a))),
+          h('div', { class: 't-row' }, tag('HIT'), 'از دیسک', h('b', null, fmtBytes(d.a))),
           h('div', { class: 't-row faint' }, h('span', null, `${fmtNum(d.hits)} درخواست`)),
-          h('div', { class: 't-row' }, h('i', { class: 's2' }), 'از مبدأ', h('b', null, fmtBytes(d.b))),
+          h('div', { class: 't-row' }, tag('MISS'), 'از مبدأ', h('b', null, fmtBytes(d.b))),
           h('div', { class: 't-row faint' }, h('span', null, `${fmtNum(d.misses)} درخواست`)),
           h('div', { class: 't-row' }, 'مجموع', h('b', null, fmtBytes(d.a + d.b))));
         tip.classList.remove('hidden');
@@ -829,8 +831,8 @@ function fmtTick(v, unit) {
 }
 
 function dayDate(day) { const [y, m, d] = day.split('-').map(Number); return new Date(y, m - 1, d); }
-function shortDay(day) { return dayDate(day).toLocaleDateString('fa-IR', { day: 'numeric', month: 'short' }); }
-function longDay(day) { return dayDate(day).toLocaleDateString('fa-IR', { weekday: 'long', day: 'numeric', month: 'long' }); }
+function shortDay(day) { return dayDate(day).toLocaleDateString(LOC, { day: 'numeric', month: 'short' }); }
+function longDay(day) { return dayDate(day).toLocaleDateString(LOC, { weekday: 'long', day: 'numeric', month: 'long' }); }
 function isoDay(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
 
 function dailySeries(rows, n) {
@@ -857,7 +859,7 @@ async function pageDashboard(ctx) {
   ctx.title('داشبورد');
   await loadMirrors();
   const kpiBox = h('div', { class: 'kpis' });
-  const trafficBox = trafficCard(ctx, 'ترافیک ۱۴ روز اخیر');
+  const trafficBox = trafficCard(ctx, 'ترافیک 14 روز اخیر');
   const activeBody = h('div');
   const diskBody = h('div');
   const failBody = h('div');
@@ -870,7 +872,7 @@ async function pageDashboard(ctx) {
     h('div', { class: 'grid grid-main' },
       trafficBox,
       card('فضای دیسک', { flush: false }, diskBody)),
-    h('div', { class: 'grid grid-main', css: { marginTop: '16px' } },
+    h('div', { class: 'grid grid-2', css: { marginTop: '16px' } },
       card('دانلودهای در جریان', { sub: 'به‌روزرسانی زنده', flush: true }, activeBody),
       card('آخرین خطاها', { flush: true, actions: h('a', { href: '#/jobs?status=failed', class: 'btn sm ghost' }, 'همه') }, failBody)),
     h('div', { class: 'stack', css: { marginTop: '16px' } }, healthCard(ctx)));
@@ -890,16 +892,13 @@ async function pageDashboard(ctx) {
   let live = null, stats = null, disk = [], traffic = [];
 
   const renderKPIs = () => {
-    const sum = (k) => lastDays.reduce((s, d) => s + d[k], 0);
-    const hitB = sum('a'), missB = sum('b');
     const today = lastDays[lastDays.length - 1] || { a: 0, b: 0, hits: 0, misses: 0 };
     let files = 0, filesBytes = 0;
     for (const s of Object.values((stats && stats.mirrors) || {})) { files += s.files; filesBytes += s.files_bytes; }
     const jobs = (live && live.jobs) || {};
     const c = (live && live.counters) || {};
     replace(kpiBox,
-      kpi('تحویل از دیسک', hitB + missB ? fmtPct(hitB / (hitB + missB)) : '—', `${fmtBytes(hitB)} از ${fmtBytes(hitB + missB)} در ۱۴ روز`),
-      kpi('ترافیک امروز', fmtBytes(today.a + today.b), `${fmtNum(today.hits)} HIT · ${fmtNum(today.misses)} MISS`),
+      kpi('ترافیک امروز', fmtBytes(today.a + today.b), srcPair(today.hits, today.misses)),
       kpi('دانلود فعال', fmtNum(live ? live.active.length : 0), `${fmtNum(jobs.queued || 0)} در صف · ${fmtNum(jobs.failed || 0)} ناموفق`),
       kpi('فایل‌های ذخیره‌شده', fmtBytes(filesBytes), `${fmtNum(files)} فایل در ${fmtNum(state.mirrors.length)} میرور`),
       kpi('از راه‌اندازی سرویس', live ? fmtSeconds(live.uptime_seconds, 1) : '—',
@@ -914,7 +913,7 @@ async function pageDashboard(ctx) {
     if (!list.length) {
       rows.clear();
       activeTable = null;
-      replace(activeBody, h('div', { class: 'empty' }, 'در حال حاضر دانلودی در جریان نیست.'));
+      replace(activeBody, h('div', { class: 'empty' }, 'در حال حاضر دانلودی در جریان نیست'));
       return;
     }
     if (!activeTable) {
@@ -953,7 +952,7 @@ async function pageDashboard(ctx) {
   };
 
   const renderDisk = () => {
-    if (!disk.length) { replace(diskBody, h('div', { class: 'empty' }, 'میروری تعریف نشده است.')); return; }
+    if (!disk.length) { replace(diskBody, h('div', { class: 'empty' }, 'میروری تعریف نشده است')); return; }
     replace(diskBody, disk.map(diskMeter));
   };
 
@@ -964,7 +963,7 @@ async function pageDashboard(ctx) {
       h('td', { class: 'actions' }, btn('', { icon: 'refresh', size: 'sm', kind: 'ghost', title: 'تلاش دوباره', onclick: (e) =>
         busy(e.currentTarget, async () => {
           try { await POST(`/jobs/${j.id}/retry`); toast('دوباره در صف قرار گرفت'); slow.now(); } catch (err) { showError(err); }
-        }) })))), 'خطایی ثبت نشده است.'));
+        }) })))), 'خطایی ثبت نشده است'));
   };
 
   const poller = ctx.poll(async () => {
@@ -1009,7 +1008,18 @@ function diskMeter(d) {
 // Traffic chart card with a chart/table toggle; set(days) redraws it.
 function trafficCard(ctx, title) {
   const body = h('div');
+  const summary = h('div', { class: 'chart-summary' });
   let showTable = false, days = [], chart = null;
+  const renderSummary = () => {
+    const hitB = days.reduce((n, d) => n + d.a, 0), tot = hitB + days.reduce((n, d) => n + d.b, 0);
+    replace(summary,
+      h('div', null,
+        h('div', { class: 'figure' }, tot ? fmtPct(hitB / tot) : '—'),
+        h('div', { class: 'cap' }, 'از دیسک تحویل شد · ', h('b', null, fmtBytes(hitB)), ' از ', fmtBytes(tot))),
+      h('div', { class: 'legend' },
+        h('span', null, tag('HIT'), 'تحویل از دیسک'),
+        h('span', null, tag('MISS'), 'دریافت از مبدأ')));
+  };
   const tableBtn = btn('نمایش جدول', { size: 'sm', icon: 'table', onclick: () => {
     showTable = !showTable;
     tableBtn.lastChild.textContent = showTable ? 'نمایش نمودار' : 'نمایش جدول';
@@ -1018,8 +1028,9 @@ function trafficCard(ctx, title) {
   const render = () => {
     if (chart) chart.dispose();
     chart = null;
+    renderSummary();
     if (showTable) {
-      replace(body, table(
+      replace(body, summary, table(
         [{ label: 'روز' }, { label: 'از دیسک', cls: 'num' }, { label: 'درخواست', cls: 'num' }, { label: 'از مبدأ', cls: 'num' }, { label: 'درخواست', cls: 'num' }],
         days.slice().reverse().map(d => h('tr', null, h('td', null, longDay(d.day)),
           h('td', { class: 'num' }, fmtBytes(d.a)), h('td', { class: 'num' }, fmtNum(d.hits)),
@@ -1027,11 +1038,8 @@ function trafficCard(ctx, title) {
       return;
     }
     chart = trafficChart(days);
-    replace(body,
-      h('div', { class: 'legend', css: { marginBottom: '10px' } },
-        h('span', null, h('i', { class: 's1' }), 'تحویل از دیسک (HIT)'),
-        h('span', null, h('i', { class: 's2' }), 'دریافت از مبدأ (MISS)')),
-      chart, days.every(d => !d.a && !d.b) && h('p', { class: 'faint small' }, 'در این بازه ترافیکی ثبت نشده است.'));
+    replace(body, summary,
+      chart, days.every(d => !d.a && !d.b) && h('p', { class: 'faint small' }, 'در این بازه ترافیکی ثبت نشده است'));
   };
   ctx.onTheme = () => chart && chart.redraw();
   ctx.onDispose(() => chart && chart.dispose());
@@ -1046,13 +1054,13 @@ function trafficCard(ctx, title) {
 
 // ================================================================ mirror statistics
 
-const STAT_PERIODS = [[7, '۷ روز'], [14, '۱۴ روز'], [30, '۳۰ روز'], [90, '۹۰ روز']];
+const STAT_PERIODS = [[7, '7 روز'], [14, '14 روز'], [30, '30 روز'], [90, '90 روز']];
 
 async function pageMirrorStats(ctx) {
   await loadMirrors();
   const id = ctx.params[0];
   const m = state.mirrors.find(x => x.id === id);
-  if (!m) { replace(ctx.el, h('div', { class: 'alert bad' }, 'میروری با این شناسه وجود ندارد.')); return; }
+  if (!m) { replace(ctx.el, h('div', { class: 'alert bad' }, 'میروری با این شناسه وجود ندارد')); return; }
   ctx.title('آمار ' + m.id);
   const n = STAT_PERIODS.some(([d]) => d === Number(ctx.query.get('days'))) ? Number(ctx.query.get('days')) : 14;
   const q = encodeURIComponent(m.id);
@@ -1094,15 +1102,14 @@ async function pageMirrorStats(ctx) {
     const s = st || { jobs: {}, files: 0, files_bytes: 0, misses: 0 };
     const j = s.jobs || {};
     replace(kpiBox,
-      kpi('تحویل از دیسک', hitB + missB ? fmtPct(hitB / (hitB + missB)) : '—', `${fmtBytes(hitB)} از ${fmtBytes(hitB + missB)}`),
-      kpi('ترافیک بازه', fmtBytes(hitB + missB), `${fmtNum(sum('hits'))} HIT · ${fmtNum(sum('misses'))} MISS`),
-      kpi('ترافیک امروز', fmtBytes(today.a + today.b), `${fmtNum(today.hits)} HIT · ${fmtNum(today.misses)} MISS`),
+      kpi('ترافیک بازه', fmtBytes(hitB + missB), srcPair(sum('hits'), sum('misses'))),
+      kpi('ترافیک امروز', fmtBytes(today.a + today.b), srcPair(today.hits, today.misses)),
       kpi('فایل‌های ذخیره‌شده', fmtBytes(s.files_bytes), `${fmtNum(s.files)} فایل`),
       kpi('صف دانلود', fmtNum(active.length), `${fmtNum(j.queued || 0)} در صف · ${fmtNum(j.done || 0)} کامل · ${fmtNum(j.failed || 0)} ناموفق`));
   };
   const fileRows = (files, extra) => table([{ label: 'فایل' }, { label: extra[0], cls: 'num' }, { label: 'حجم', cls: 'num' }],
     files.map(f => h('tr', null, h('td', { class: 'path' }, f.path), h('td', { class: 'num' }, extra[1](f)), h('td', { class: 'num' }, fmtBytes(f.size)))),
-    'هنوز فایلی ذخیره نشده است.');
+    'هنوز فایلی ذخیره نشده است');
 
   const fast = ctx.poll(async () => {
     const live = await GET('/live');
@@ -1112,7 +1119,7 @@ async function pageMirrorStats(ctx) {
       active.map(j => h('tr', null, h('td', { class: 'path' }, j.path),
         h('td', null, progressBar(j.bytes_done, j.bytes_total),
           h('span', { class: 'faint small' }, `${fmtBytes(j.bytes_done)}${j.bytes_total > 0 ? ' / ' + fmtBytes(j.bytes_total) : ''}`)),
-        h('td', { class: 'num' }, fmtRate(j.speed_bps))))) : h('div', { class: 'empty' }, 'در حال حاضر دانلودی در جریان نیست.'));
+        h('td', { class: 'num' }, fmtRate(j.speed_bps))))) : h('div', { class: 'empty' }, 'در حال حاضر دانلودی در جریان نیست'));
     renderKPIs();
   }, 2000);
 
@@ -1126,7 +1133,7 @@ async function pageMirrorStats(ctx) {
     st = (s.mirrors || {})[m.id] || null;
     traffic.set(days);
     const disk = (d || []).find(x => x.mirror_id === m.id);
-    replace(diskBody, disk ? diskMeter(disk) : h('div', { class: 'empty' }, 'اطلاعات دیسک در دسترس نیست.'));
+    replace(diskBody, disk ? diskMeter(disk) : h('div', { class: 'empty' }, 'اطلاعات دیسک در دسترس نیست'));
     replace(topBody, fileRows(top.files || [], ['بازدید', (x) => fmtNum(x.hits)]));
     replace(recentBody, fileRows(recent.files || [], ['ذخیره', (x) => fmtRel(x.fetched_at)]));
     replace(failBody, table([{ label: 'فایل' }, { label: '' }], (f.jobs || []).map(j => h('tr', null,
@@ -1134,9 +1141,16 @@ async function pageMirrorStats(ctx) {
       h('td', { class: 'actions' }, btn('', { icon: 'refresh', size: 'sm', kind: 'ghost', title: 'تلاش دوباره', onclick: (e) =>
         busy(e.currentTarget, async () => {
           try { await POST(`/jobs/${j.id}/retry`); toast('دوباره در صف قرار گرفت'); fast.now(); } catch (err) { showError(err); }
-        }) })))), 'خطایی ثبت نشده است.'));
+        }) })))), 'خطایی ثبت نشده است'));
     renderKPIs();
   }, 20000);
+}
+
+// Signature: where a delivery came from, as a small keycap (HIT = served from
+// disk, MISS = fetched from the origin). Used only where the source is shown.
+function tag(kind) { return h('span', { class: ['tag', kind === 'HIT' ? 'hit' : 'miss'] }, kind); }
+function srcPair(hits, misses) {
+  return h('span', { class: 'src' }, h('span', null, tag('HIT'), fmtNum(hits)), h('span', null, tag('MISS'), fmtNum(misses)));
 }
 
 function kpi(label, value, foot) {
@@ -1311,23 +1325,23 @@ async function pageMirrorEdit(ctx) {
   } },
   card('مشخصات اصلی', {},
     h('div', { class: 'form-grid' },
-      field('شناسه', f.id, isNew ? 'حروف کوچک لاتین، عدد، - و _؛ بعداً قابل تغییر نیست.' : 'شناسه قابل تغییر نیست.'),
+      field('شناسه', f.id, isNew ? 'حروف کوچک لاتین، عدد، - و _؛ بعداً قابل تغییر نیست.' : 'شناسه قابل تغییر نیست'),
       field('دامنه‌ها', f.domains, 'با فاصله جدا کنید. رکورد DNS باید به همین سرور اشاره کند.'),
-      field('آدرس مبدأ', f.origin, 'فایل‌ها با همان مسیر از این آدرس دریافت می‌شوند.'),
+      field('آدرس مبدأ', f.origin, 'فایل‌ها با همان مسیر از این آدرس دریافت می‌شوند'),
       field('پوشهٔ ذخیره‌سازی', f.root, isNew ? 'پوشه باید وجود داشته باشد و متعلق به کاربر livemirror باشد (یا با CLI بسازید).' : null),
       h('div', { class: 'full' }, h('label', { class: 'check' }, f.enabled, 'میرور فعال باشد')))),
   card('محدودیت‌ها و تازه‌سازی', {},
     h('div', { class: 'form-grid' },
       field('بازبینی فایل‌ها هر', f.reval, 'پس از این مدت، تغییر فایل در مبدأ بررسی می‌شود (مثل 12h، 7d؛ 0 = هرگز).'),
-      field('دانلود همزمان', f.concurrency, '0 = پیش‌فرض سراسری.'),
-      field('حداکثر حجم هر فایل', f.maxFile, 'فایل‌های بزرگ‌تر فقط پروکسی می‌شوند (0 = نامحدود).'),
-      field('سهمیهٔ دیسک', f.quota, 'با پر شدن، کم‌استفاده‌ترین فایل‌ها حذف می‌شوند (0 = نامحدود).'),
+      field('دانلود همزمان', f.concurrency, '0 = پیش‌فرض سراسری'),
+      field('حداکثر حجم هر فایل', f.maxFile, 'فایل‌های بزرگ‌تر فقط پروکسی می‌شوند (0 = نامحدود)'),
+      field('سهمیهٔ دیسک', f.quota, 'با پر شدن، کم‌استفاده‌ترین فایل‌ها حذف می‌شوند (0 = نامحدود)'),
       field('پهنای باند دانلود از مبدأ (بر ثانیه)', f.bw, 'مثل 10M (0 = نامحدود). سرعت کاربران محدود نمی‌شود.'))),
   card('قوانین مسیر', { sub: 'اولین قانون منطبق اعمال می‌شود', actions: btn('افزودن قانون', { size: 'sm', icon: 'plus', onclick: () => addRule() }) },
     rulesBox, rulesEmpty,
     h('p', { class: 'faint small', css: { marginBottom: 0 } },
       'الگوها: ', h('code', null, '*.txt'), ' (نام فایل)، ', h('code', null, '/services/'), ' (پیشوند مسیر)، ',
-      h('code', null, '/a/*/b.tar.gz'), ' (الگوی کامل مسیر).')),
+      h('code', null, '/a/*/b.tar.gz'), ' (الگوی کامل مسیر)')),
   card('HTTPS', { sub: 'گواهی Let\'s Encrypt یا مسیر گواهی دلخواه' },
     h('div', { class: 'form-grid' },
       field('فایل گواهی (fullchain)', f.cert),
@@ -1348,7 +1362,7 @@ async function pageMirrorEdit(ctx) {
     !isNew && btn('حذف میرور', { icon: 'trash', kind: 'danger', onclick: async () => {
       const ok = await confirmDialog({ title: 'حذف میرور ' + id, danger: true, ok: 'حذف شود',
         body: [h('p', null, 'پیکربندی nginx این میرور حذف می‌شود و دامنه‌های آن دیگر سرویس داده نمی‌شوند.'),
-          h('p', { class: 'muted' }, 'فایل‌های روی دیسک (', h('span', { class: 'ltr mono' }, m.root), ') حذف نمی‌شوند.')] });
+          h('p', { class: 'muted' }, 'فایل‌های روی دیسک (', h('span', { class: 'ltr mono' }, m.root), ') حذف نمی‌شوند')] });
       if (!ok) return;
       try {
         await api('DELETE', '/mirrors/' + encodeURIComponent(id));
@@ -1389,7 +1403,7 @@ function certSection(m, f) {
     });
   } });
   const showCert = (c) => {
-    if (!c) { replace(info, h('span', { class: 'muted' }, 'هنوز گواهی Let\'s Encrypt برای این میرور صادر نشده است.')); return; }
+    if (!c) { replace(info, h('span', { class: 'muted' }, 'هنوز گواهی Let\'s Encrypt برای این میرور صادر نشده است')); return; }
     const days = c.days_left;
     replace(info, h('dl', { class: 'kv' },
       h('dt', null, 'وضعیت'), h('dd', null, h('span', { class: ['badge', days > 20 ? 'good' : days > 0 ? 'warn' : 'bad'] },
@@ -1397,7 +1411,7 @@ function certSection(m, f) {
       ' ', c.in_use ? h('span', { class: 'badge info' }, 'در حال استفاده') : h('span', { class: 'badge warn' }, 'هنوز روی میرور تنظیم نشده')),
       h('dt', null, 'انقضا'), h('dd', null, fmtDate(c.not_after)),
       h('dt', null, 'گواهی'), h('dd', { class: 'ltr mono' }, c.cert),
-      h('dt', null, 'تمدید'), h('dd', { class: 'muted small' }, 'certbot گواهی را خودکار تمدید و nginx را بارگذاری مجدد می‌کند.')));
+      h('dt', null, 'تمدید'), h('dd', { class: 'muted small' }, 'certbot گواهی را خودکار تمدید و nginx را بارگذاری مجدد می‌کند')));
   };
   GET('/mirrors/' + encodeURIComponent(m.id) + '/certificate')
     .then(r => showCert(r.exists ? r.certificate : null))
@@ -1424,7 +1438,7 @@ function originAuthCard(m) {
       field('پیشوندهای مسیر توکن (اختیاری، هر کدام یک خط)', prefix,
         'خالی بگذارید تا قطعهٔ «جایگاه توکن» (هر مقداری باشد) خودکار توکن حساب شود — برای مبدأهایی مثل TuxCare که مسیرشان /<محصول>/<توکن>/… است. اگر میرور مسیر بدون توکن هم دارد، پیشوندها را دستی بدهید؛ مثل /alt-php-els'),
       h('div', { class: 'form-grid' },
-        field('جایگاه توکن در مسیر (حالت خودکار)', seg, 'توکن چندمین بخش مسیر است؛ پیش‌فرض ۲ یعنی /<محصول>/<توکن>/… . فقط وقتی پیشوندی نداده‌اید استفاده می‌شود.'),
+        field('جایگاه توکن در مسیر (حالت خودکار)', seg, 'توکن چندمین بخش مسیر است؛ پیش‌فرض 2 یعنی /<محصول>/<توکن>/… . فقط وقتی پیشوندی نداده‌اید استفاده می‌شود.'),
         field('برنامهٔ تولید توکن', cmd, 'مسیر مطلق داخل ' + (cfg.helper_dir || '/opt/livemirror/token-helpers'))),
       field('کلید لایسنس', key, 'فقط نوشتنی؛ هیچ‌وقت در پنل یا لاگ نمایش داده نمی‌شود. به برنامهٔ تولید توکن داده می‌شود.'));
     const status = h('div', { class: 'small', css: { marginTop: '8px' } });
@@ -1547,7 +1561,7 @@ async function pageJobs(ctx) {
     replace(body, table(
       [{ label: '#', cls: 'num' }, { label: 'میرور' }, { label: 'مسیر' }, { label: 'وضعیت' }, { label: 'دلیل' },
         { label: 'حجم', cls: 'num' }, { label: 'درخواست', cls: 'num' }, { label: 'آخرین تغییر' }, { label: '' }],
-      rows, 'موردی در صف نیست.'),
+      rows, 'موردی در صف نیست'),
     data.total > limit && pager(data.total, st.offset, limit, (o) => { st.offset = o; refresh(); }));
   };
 
@@ -1574,7 +1588,7 @@ async function pageFiles(ctx) {
   ctx.title('فایل‌ها');
   await loadMirrors();
   if (!state.mirrors.length) {
-    replace(ctx.el, card(null, {}, h('div', { class: 'empty' }, 'ابتدا یک میرور بسازید.')));
+    replace(ctx.el, card(null, {}, h('div', { class: 'empty' }, 'ابتدا یک میرور بسازید')));
     return;
   }
   const limit = 50;
@@ -1673,7 +1687,7 @@ async function pageFiles(ctx) {
     replace(body, table(
       [{ label: all, cls: 'sel' }, { label: 'مسیر' }, { label: 'حجم', cls: 'num' }, { label: 'بازدید', cls: 'num' },
         { label: 'آخرین دسترسی' }, { label: 'دریافت' }, { label: 'بازبینی بعدی' }, { label: '' }],
-      rows, st.q ? 'فایلی با این مشخصات یافت نشد.' : 'هنوز فایلی برای این میرور ذخیره نشده است.'),
+      rows, st.q ? 'فایلی با این مشخصات یافت نشد' : 'هنوز فایلی برای این میرور ذخیره نشده است'),
     pager(data.total, st.offset, limit, (o) => { st.offset = o; refresh(); }));
     renderBulk();
   };
@@ -1705,7 +1719,7 @@ async function pageEvents(ctx) {
   const auto = h('input', { type: 'checkbox', checked: true });
   replace(ctx.el,
     h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'رویدادها'),
-      h('p', null, 'آخرین رویدادهای سرویس از زمان راه‌اندازی (حداکثر ۳۰۰۰ مورد در حافظه). گزارش کامل در journalctl -u livemirror.'))),
+      h('p', null, 'آخرین رویدادهای سرویس از زمان راه‌اندازی (حداکثر 3000 مورد در حافظه). گزارش کامل در journalctl -u livemirror.'))),
     card(null, { flush: true, toolbar: h('div', { class: 'toolbar' }, lvl, search, h('span', { class: 'spacer' }),
       h('label', { class: 'check small' }, auto, 'به‌روزرسانی خودکار'),
       btn('', { icon: 'refresh', size: 'sm', title: 'به‌روزرسانی', onclick: () => refresh() })) }, body));
@@ -1718,7 +1732,7 @@ async function pageEvents(ctx) {
         h('td', { class: 'ltr' }, e.msg),
         h('td', { class: 'attrs' }, Object.entries(e.attrs || {}).map(([k, v], i) => [i ? '  ' : '', h('b', null, k), '=',
           typeof v === 'object' ? JSON.stringify(v) : String(v)])))),
-      'رویدادی ثبت نشده است.'));
+      'رویدادی ثبت نشده است'));
   };
   let seq = 0;
   const refresh = async () => {
@@ -1741,7 +1755,7 @@ async function pageAudit(ctx) {
   const body = h('div');
   replace(ctx.el,
     h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'گزارش ممیزی'),
-      h('p', null, 'همهٔ ورودها و تغییراتی که از پنل یا خط فرمان انجام شده است.'))),
+      h('p', null, 'همهٔ ورودها و تغییراتی که از پنل یا خط فرمان انجام شده است'))),
     card(null, { flush: true }, body));
   const refresh = async () => {
     setQuery({ offset: offset || '' });
@@ -1754,7 +1768,7 @@ async function pageAudit(ctx) {
         h('td', { class: 'ltr' }, e.action),
         h('td', { class: 'ltr mono' }, e.target),
         h('td', { class: 'attrs' }, e.detail),
-        h('td', { class: 'ltr mono' }, e.ip))), 'رویدادی ثبت نشده است.'),
+        h('td', { class: 'ltr mono' }, e.ip))), 'رویدادی ثبت نشده است'),
     pager(data.total, offset, limit, (o) => { offset = o; refresh().catch(showError); }));
   };
   await refresh();
@@ -1776,28 +1790,28 @@ const DELIVERY_KIND = { firing: 'شروع هشدار', repeat: 'یادآوری',
 
 const ALERT_ERR_FA = [
   [/destination changed: enter the token\/password\/secret again/, 'مقصد کانال تغییر کرده است؛ توکن/رمز/کلید را دوباره وارد کنید.'],
-  [/a valid bot token is required/, 'توکن ربات تلگرام لازم است.'],
-  [/chat id is required/, 'شناسهٔ چت لازم است (عددی مثل -1001234567890 یا ‎@channel).'],
-  [/id must be 1-32 lowercase letters/, 'شناسهٔ کانال: ۱ تا ۳۲ نویسهٔ کوچک لاتین، عدد، - یا _.'],
-  [/duplicate channel id/, 'شناسهٔ کانال تکراری است.'],
-  [/proxy must be an http/, 'پروکسی باید با http://، https:// یا socks5:// شروع شود.'],
-  [/smtp_host is required/, 'نام سرور SMTP لازم است (فقط نام میزبان).'],
-  [/from must be an e-mail address/, 'نشانی فرستنده باید یک ایمیل معتبر باشد.'],
-  [/to needs 1 to 20 addresses/, 'دست‌کم یک و حداکثر ۲۰ گیرنده لازم است.'],
-  [/invalid recipient/, 'نشانی گیرنده نامعتبر است.'],
-  [/username is required with a password/, 'همراه رمز SMTP، نام کاربری هم لازم است.'],
-  [/^url: must be an http/, 'نشانی وب‌هوک باید با http:// یا https:// شروع شود.'],
-  [/api_url: must be an http/, 'نشانی API تلگرام باید با http:// یا https:// شروع شود.'],
-  [/invalid header/, 'سربرگ HTTP نامعتبر است.'],
-  [/repeat_interval must be 0/, 'فاصلهٔ یادآوری باید 0 (هرگز) یا دست‌کم 5m باشد.'],
-  [/free_percent must be between/, 'درصد فضای آزاد باید بین ۰ و ۱۰۰ باشد.'],
-  [/quota_percent must be between/, 'درصد سهمیه باید بین ۱ و ۱۰۰۰ باشد.'],
-  [/job_failures needs/, 'خطای دانلودها: تعداد دست‌کم ۱ و بازهٔ زمانی دست‌کم 1m.'],
-  [/origin_down needs/, 'قطع مبدأ: تعداد ۱ تا ۱۰۰ و فاصلهٔ بررسی دست‌کم 10s.'],
-  [/origin_down.path must start with/, 'مسیر بررسی مبدأ باید با / شروع شود.'],
-  [/queue_backlog needs/, 'انباشت صف: تعداد دست‌کم ۱ و سن دست‌کم 1m.'],
-  [/cert_expiry.days must be between/, 'روزهای مانده به انقضا باید بین ۱ و ۹۰ باشد.'],
-  [/invalid duration/, 'مدت زمان نامعتبر است (نمونه: 30m، 6h، 2d).'],
+  [/a valid bot token is required/, 'توکن ربات تلگرام لازم است'],
+  [/chat id is required/, 'شناسهٔ چت لازم است (عددی مثل -1001234567890 یا ‎@channel)'],
+  [/id must be 1-32 lowercase letters/, 'شناسهٔ کانال: 1 تا 32 نویسهٔ کوچک لاتین، عدد، - یا _'],
+  [/duplicate channel id/, 'شناسهٔ کانال تکراری است'],
+  [/proxy must be an http/, 'پروکسی باید با http://، https:// یا socks5:// شروع شود'],
+  [/smtp_host is required/, 'نام سرور SMTP لازم است (فقط نام میزبان)'],
+  [/from must be an e-mail address/, 'نشانی فرستنده باید یک ایمیل معتبر باشد'],
+  [/to needs 1 to 20 addresses/, 'دست‌کم یک و حداکثر 20 گیرنده لازم است'],
+  [/invalid recipient/, 'نشانی گیرنده نامعتبر است'],
+  [/username is required with a password/, 'همراه رمز SMTP، نام کاربری هم لازم است'],
+  [/^url: must be an http/, 'نشانی وب‌هوک باید با http:// یا https:// شروع شود'],
+  [/api_url: must be an http/, 'نشانی API تلگرام باید با http:// یا https:// شروع شود'],
+  [/invalid header/, 'سربرگ HTTP نامعتبر است'],
+  [/repeat_interval must be 0/, 'فاصلهٔ یادآوری باید 0 (هرگز) یا دست‌کم 5m باشد'],
+  [/free_percent must be between/, 'درصد فضای آزاد باید بین 0 و 100 باشد'],
+  [/quota_percent must be between/, 'درصد سهمیه باید بین 1 و 1000 باشد'],
+  [/job_failures needs/, 'خطای دانلودها: تعداد دست‌کم 1 و بازهٔ زمانی دست‌کم 1m'],
+  [/origin_down needs/, 'قطع مبدأ: تعداد 1 تا 100 و فاصلهٔ بررسی دست‌کم 10s'],
+  [/origin_down.path must start with/, 'مسیر بررسی مبدأ باید با / شروع شود'],
+  [/queue_backlog needs/, 'انباشت صف: تعداد دست‌کم 1 و سن دست‌کم 1m'],
+  [/cert_expiry.days must be between/, 'روزهای مانده به انقضا باید بین 1 و 90 باشد'],
+  [/invalid duration/, 'مدت زمان نامعتبر است (نمونه: 30m، 6h، 2d)'],
 ];
 
 // alertErrors turns the joined validation errors of the alerts API into a list.
@@ -1871,7 +1885,7 @@ function healthTable(list) {
         const d = c.days_left;
         const cls = d <= 7 ? 'bad' : d <= 21 ? 'warn' : 'good';
         cert = [h('span', { class: ['badge', cls] }, d <= 0 ? 'منقضی شده' : `${fmtNum(d)} روز مانده`), ' ',
-          h('span', { class: 'faint small nowrap' }, new Date(c.not_after).toLocaleDateString('fa-IR', { dateStyle: 'medium' }))];
+          h('span', { class: 'faint small nowrap' }, new Date(c.not_after).toLocaleDateString(LOC, { dateStyle: 'medium' }))];
       }
       return h('tr', null,
         h('td', null, h('b', null, m.id)),
@@ -1881,7 +1895,7 @@ function healthTable(list) {
         h('td', { class: 'num' }, p && p.checked_at ? ltr(`${p.latency_ms} ms${p.http_status ? ' · ' + p.http_status : ''}`) : '—'),
         h('td', null, p ? timeEl(p.checked_at) : '—'),
         h('td', null, cert));
-    }), 'میروری تعریف نشده است.');
+    }), 'میروری تعریف نشده است');
 }
 
 // healthCard polls /monitor and offers a "check now" button.
@@ -1937,16 +1951,16 @@ async function pageAlerts(ctx) {
       ? btn('لغو بی‌صدا', { icon: 'bell', onclick: mute('0') })
       : h('div', { class: 'btn-group', role: 'group', 'aria-label': 'بی‌صدا کردن اعلان‌ها' },
         h('span', { class: 'muted small group-label' }, icon('bellOff'), 'بی‌صدا:'),
-        btn('۱ ساعت', { size: 'sm', onclick: mute('1h') }),
-        btn('۶ ساعت', { size: 'sm', onclick: mute('6h') }),
-        btn('۲۴ ساعت', { size: 'sm', onclick: mute('24h') })));
+        btn('1 ساعت', { size: 'sm', onclick: mute('1h') }),
+        btn('6 ساعت', { size: 'sm', onclick: mute('6h') }),
+        btn('24 ساعت', { size: 'sm', onclick: mute('24h') })));
     tabCount.textContent = fmtNum(s.firing);
     tabCount.classList.toggle('hidden', !s.firing);
     updateAlertBadge(s.firing);
     if (firingList) {
       replace(firingList, s.alerts.length
         ? s.alerts.map(alertItem)
-        : h('div', { class: 'empty' }, icon('check'), h('div', null, 'هیچ هشدار فعالی وجود ندارد.')));
+        : h('div', { class: 'empty' }, icon('check'), h('div', null, 'هیچ هشدار فعالی وجود ندارد')));
     }
   };
   const summary = ctx.poll(async () => {
@@ -1993,7 +2007,7 @@ async function alertHistory(ctx, body) {
           h('td', { class: 'nowrap' }, a.status === 'event' ? '—'
             : fmtSeconds(((a.resolved_at ? new Date(a.resolved_at) : new Date()) - new Date(a.started_at)) / 1000)),
           h('td', { class: 'num' }, fmtNum(a.notifications)))),
-        'هشداری ثبت نشده است.'),
+        'هشداری ثبت نشده است'),
       r.total > limit && pager(r.total, offset, limit, (o) => { offset = o; load(); }));
     } catch (e) { showError(e); }
   };
@@ -2054,10 +2068,10 @@ async function alertChannels(ctx, body) {
           btn('', { size: 'sm', kind: 'ghost', icon: 'edit', title: 'ویرایش', onclick: () => edit(c) }),
           btn('', { size: 'sm', kind: 'ghost', icon: 'trash', title: 'حذف', onclick: async () => {
             if (!await confirmDialog({ title: 'حذف کانال ' + c.name, danger: true, ok: 'حذف شود',
-              body: 'از این پس هیچ اعلانی به این کانال ارسال نمی‌شود.' })) return;
+              body: 'از این پس هیچ اعلانی به این کانال ارسال نمی‌شود' })) return;
             try { await save(cfg.channels.filter(x => x.id !== c.id)); toast('کانال حذف شد'); } catch (err) { showError(err); }
           } }))))) : h('div', { class: 'empty' },
-      h('p', null, 'هنوز کانالی برای ارسال اعلان تعریف نشده است.'),
+      h('p', null, 'هنوز کانالی برای ارسال اعلان تعریف نشده است'),
       h('p', { class: 'faint small' }, 'هشدارها در هر حال ثبت و در همین صفحه نمایش داده می‌شوند؛ با افزودن کانال، به تلگرام، ایمیل یا وب‌هوک هم ارسال می‌شوند.'),
       btn('افزودن کانال', { kind: 'primary', icon: 'plus', onclick: () => edit(null) })));
     const cur = delSel.value;
@@ -2078,7 +2092,7 @@ async function alertChannels(ctx, body) {
           h('td', null, d.ok ? h('span', { class: 'badge good' }, 'ارسال شد') : h('span', { class: 'badge bad' }, 'ناموفق'),
             d.attempts > 1 && h('span', { class: 'faint small' }, ` (${fmtNum(d.attempts)} تلاش)`),
             d.error && h('span', { class: 'err-text' }, d.error)))),
-        'هنوز پیامی ارسال نشده است.'));
+        'هنوز پیامی ارسال نشده است'));
     } catch (e) { showError(e); }
   };
 
@@ -2137,19 +2151,19 @@ function channelDialog(c, otherIDs, save, all) {
   const sections = {
     telegram: h('div', { class: 'form-grid' },
       field('توکن ربات', f.token.el, 'از ‎@BotFather بگیرید؛ ربات را به گروه/کانال اضافه کنید.'),
-      field('شناسهٔ چت', f.chat, 'شناسهٔ عددی گروه/کاربر یا ‎@نام‌کانال.'),
+      field('شناسهٔ چت', f.chat, 'شناسهٔ عددی گروه/کاربر یا ‎@نام‌کانال'),
       field('نشانی API (اختیاری)', f.apiURL, 'برای سرورهایی که به api.telegram.org دسترسی ندارند، نشانی یک واسط (relay) را وارد کنید.'),
       field('پروکسی (اختیاری)', f.proxy, 'http://، https:// یا socks5://')),
     email: h('div', { class: 'form-grid' },
       field('سرور SMTP', f.host),
-      field('پورت', f.port, 'خالی = پیش‌فرض نوع اتصال.'),
+      field('پورت', f.port, 'خالی = پیش‌فرض نوع اتصال'),
       field('نوع اتصال', f.tls),
       field('نام کاربری', f.user),
       field('رمز عبور', f.pass.el),
       field('فرستنده', f.from),
-      field('گیرندگان', f.to, 'با ویرگول جدا کنید.', { full: true })),
+      field('گیرندگان', f.to, 'با ویرگول جدا کنید', { full: true })),
     webhook: h('div', { class: 'form-grid' },
-      field('نشانی (URL)', f.url, 'یک درخواست POST با بدنهٔ JSON ارسال می‌شود.', { full: true }),
+      field('نشانی (URL)', f.url, 'یک درخواست POST با بدنهٔ JSON ارسال می‌شود', { full: true }),
       field('کلید امضا (اختیاری)', f.wsecret.el, 'سربرگ X-LiveMirror-Signature = HMAC-SHA256 روی «timestamp.body».'),
       field('پروکسی (اختیاری)', f.whProxy),
       field('سربرگ‌های اضافه', f.headers, 'هر خط: Name: value', { full: true })),
@@ -2181,7 +2195,7 @@ function channelDialog(c, otherIDs, save, all) {
   return dialog({ title: isNew ? 'افزودن کانال اعلان' : 'ویرایش کانال ' + c.name, wide: true, body: [
     h('div', { class: 'form-grid' },
       field('نام', f.name),
-      field('شناسه', f.id, isNew ? 'برای CLI: livemirror alerts test <شناسه>' : 'قابل تغییر نیست.'),
+      field('شناسه', f.id, isNew ? 'برای CLI: livemirror alerts test <شناسه>' : 'قابل تغییر نیست'),
       field('نوع', f.type),
       field('حداقل شدت برای ارسال', f.sev),
       h('div', { class: 'full' }, h('label', { class: 'check' }, f.enabled, 'کانال فعال باشد'))),
@@ -2276,7 +2290,7 @@ async function alertRules(ctx, body) {
   card('تنظیمات کلی', {},
     h('div', { class: 'form-grid' },
       h('div', { class: 'full' }, h('label', { class: 'check' }, g.enabled, 'ارسال اعلان به کانال‌ها فعال باشد'),
-        h('div', { class: 'hint faint small' }, 'هشدارها در هر حال ارزیابی و در پنل ثبت می‌شوند.')),
+        h('div', { class: 'hint faint small' }, 'هشدارها در هر حال ارزیابی و در پنل ثبت می‌شوند')),
       field('یادآوری هشدار ادامه‌دار هر', g.repeat, 'اگر مشکل برطرف نشود، پس از این مدت دوباره اعلان ارسال می‌شود (0 = هرگز؛ حداقل 5m).'),
       h('div', { class: 'align-end' }, h('label', { class: 'check' }, g.resolved, 'اعلان «برطرف شد» هم ارسال شود')))),
   card('قوانین', { sub: 'هر قانون با شدت خودش به کانال‌هایی ارسال می‌شود که آن شدت را می‌پذیرند' },
@@ -2284,17 +2298,17 @@ async function alertRules(ctx, body) {
       block('disk_low', 'فضای آزاد فایل‌سیستم میرور کم شود یا مصرف از سهمیهٔ تعیین‌شده بگذرد. با رسیدن به هر کدام از دو آستانهٔ فضای آزاد هشدار داده می‌شود؛ 0 یعنی آن آستانه خاموش است.',
         field('فضای آزاد کمتر از (٪)', p.free, '0 = خاموش'), field('یا فضای آزاد کمتر از (گیگابایت)', p.freeGB, '0 = خاموش؛ برای دیسک‌های بزرگ مناسب‌تر از درصد'),
         field('مصرف سهمیه دست‌کم (٪)', p.quota)),
-      block('job_failures', 'تعداد دانلودهای ناموفق یک میرور در بازهٔ زمانی از حد بگذرد.',
+      block('job_failures', 'تعداد دانلودهای ناموفق یک میرور در بازهٔ زمانی از حد بگذرد',
         field('تعداد خطا', p.failCount), field('در بازهٔ', p.failWindow)),
-      block('origin_down', 'درخواست HEAD به مبدأ پیاپی ناموفق شود (خطای شبکه یا کد 5xx).',
+      block('origin_down', 'درخواست HEAD به مبدأ پیاپی ناموفق شود (خطای شبکه یا کد 5xx)',
         field('تعداد خطای پیاپی', p.downFailures), field('فاصلهٔ بررسی', p.downInterval), field('مسیر بررسی', p.downPath)),
-      block('queue_backlog', 'تعداد کارهای منتظر در صف یا مدت انتظار قدیمی‌ترین آن‌ها از حد بگذرد.',
+      block('queue_backlog', 'تعداد کارهای منتظر در صف یا مدت انتظار قدیمی‌ترین آن‌ها از حد بگذرد',
         field('تعداد کار در صف', p.backlogCount), field('یا انتظار بیش از', p.backlogAge)),
-      block('cert_expiry', 'تا انقضای گواهی HTTPS یک میرور کمتر از این تعداد روز مانده باشد.',
+      block('cert_expiry', 'تا انقضای گواهی HTTPS یک میرور کمتر از این تعداد روز مانده باشد',
         field('روز مانده به انقضا', p.certDays)),
       block('nginx_failed', 'آزمون یا بارگذاری پیکربندی nginx شکست بخورد (پیکربندی قبلی بازگردانده می‌شود).'),
       block('daemon_start', 'سرویس LiveMirror (دوباره) راه‌اندازی شود؛ برای آگاهی از ری‌استارت‌های ناخواسته.'),
-      block('backup_failed', 'پشتیبان خودکار دیتابیس (روزانه) نوشته نشود.'))),
+      block('backup_failed', 'پشتیبان خودکار دیتابیس (روزانه) نوشته نشود'))),
   msg,
   h('div', { class: 'form-actions' }, saveBtn));
   append(body, [form]);
@@ -2317,7 +2331,7 @@ async function pageSettings(ctx) {
   const pwForm = h('form', { class: 'stack', onsubmit: (e) => {
     e.preventDefault();
     pwMsg.className = 'hidden';
-    if (nw.value !== nw2.value) { pwMsg.className = 'alert bad'; pwMsg.textContent = 'رمز جدید و تکرار آن یکسان نیستند.'; return; }
+    if (nw.value !== nw2.value) { pwMsg.className = 'alert bad'; pwMsg.textContent = 'رمز جدید و تکرار آن یکسان نیستند'; return; }
     busy(pwBtn, async () => {
       try {
         const r = await POST('/auth/password', { current: cur.value, new: nw.value });
@@ -2330,7 +2344,7 @@ async function pageSettings(ctx) {
   } },
   h('div', { class: 'form-grid' },
     field('رمز فعلی', cur, null, { full: true }),
-    field('رمز جدید', nw, 'دست‌کم ۱۰ نویسه؛ عبارت طولانی بهتر از رمز پیچیدهٔ کوتاه است.'),
+    field('رمز جدید', nw, 'دست‌کم 10 نویسه؛ عبارت طولانی بهتر از رمز پیچیدهٔ کوتاه است.'),
     field('تکرار رمز جدید', nw2)),
   pwMsg, h('div', { class: 'form-actions' }, pwBtn));
 
@@ -2358,8 +2372,8 @@ async function pageSettings(ctx) {
         replace(totpBox,
           h('ol', { class: 'small', css: { margin: 0, paddingInlineStart: '20px' } },
             h('li', null, 'در برنامهٔ احراز هویت (Google Authenticator، Aegis، 1Password و …) گزینهٔ «وارد کردن کلید» را بزنید.'),
-            h('li', null, 'نوع کلید را «مبتنی بر زمان» انتخاب و کلید زیر را وارد کنید.'),
-            h('li', null, 'کد ۶ رقمی نمایش‌داده‌شده را در کادر پایین وارد کنید.')),
+            h('li', null, 'نوع کلید را «مبتنی بر زمان» انتخاب و کلید زیر را وارد کنید'),
+            h('li', null, 'کد 6 رقمی نمایش‌داده‌شده را در کادر پایین وارد کنید')),
           h('div', { class: 'secret' }, s.secret.replace(/(.{4})/g, '$1 ').trim()),
           h('div', { class: 'row' },
             btn('کپی کلید', { size: 'sm', icon: 'copy', onclick: () => copyText(s.secret) }),
@@ -2369,7 +2383,7 @@ async function pageSettings(ctx) {
             busy(ok, async () => {
               try { await POST('/auth/totp/enable', { code: code.value.trim() }); toast('ورود دومرحله‌ای فعال شد'); renderTOTP(true); } catch (err) { showError(err); }
             });
-          } }, h('div', { class: 'grow' }, field('کد ۶ رقمی', code)), h('div', { css: { alignSelf: 'flex-end' } }, ok)));
+          } }, h('div', { class: 'grow' }, field('کد 6 رقمی', code)), h('div', { css: { alignSelf: 'flex-end' } }, ok)));
         code.focus();
       } catch (err) { showError(err); }
     }) });
@@ -2430,7 +2444,7 @@ async function pageSettings(ctx) {
   loadSessions();
 }
 
-// "24h0m0s" / "36h" / "90m" → "۱ روز" / "۳۶ ساعت" / "۹۰ دقیقه"; anything else as-is (LTR).
+// "24h0m0s" / "36h" / "90m" → "1 روز" / "36 ساعت" / "90 دقیقه"; anything else as-is (LTR).
 function goDurFa(d) {
   const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:0s)?$/.exec(String(d || ''));
   if (!m || (!m[1] && !m[2])) return ltr(String(d));
@@ -2449,10 +2463,10 @@ function backupCard(ctx) {
       replace(box,
         h('p', { class: 'muted small' }, r.interval && r.interval !== '0s' && r.interval !== '0'
           ? [`هر ${goDurFa(r.interval)} یک نسخه از دیتابیس در `, h('code', { class: 'ltr' }, r.dir), ` ذخیره و ${fmtNum(r.keep)} نسخهٔ آخر نگه داشته می‌شود.`]
-          : ['پشتیبان‌گیری خودکار خاموش است؛ نسخه‌ها در ', h('code', { class: 'ltr' }, r.dir), ' ذخیره می‌شوند.']),
+          : ['پشتیبان‌گیری خودکار خاموش است؛ نسخه‌ها در ', h('code', { class: 'ltr' }, r.dir), ' ذخیره می‌شوند']),
         table([{ label: 'زمان' }, { label: 'حجم', cls: 'num' }, { label: 'فایل' }],
           r.backups.map(b => h('tr', null, h('td', null, timeEl(b.time)), h('td', { class: 'num' }, fmtBytes(b.size)),
-            h('td', { class: 'ltr mono small' }, b.name))), 'هنوز نسخهٔ پشتیبانی ساخته نشده است.'),
+            h('td', { class: 'ltr mono small' }, b.name))), 'هنوز نسخهٔ پشتیبانی ساخته نشده است'),
         h('p', { class: 'faint small' }, 'نسخه‌ها شامل تنظیمات محرمانه (توکن‌ها و رمزها) هستند و فقط از طریق SSH قابل برداشت‌اند. بازگردانی: ',
           h('code', { class: 'ltr' }, 'sudo livemirror restore FILE')));
     } catch (e) { replace(box, h('div', { class: 'alert bad' }, translateError(e.message) || e.message)); }
