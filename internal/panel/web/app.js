@@ -1706,10 +1706,23 @@ async function pageFiles(ctx) {
     } catch (e) { showError(e); }
   }) });
 
+  const purgeBtn = btn('حذف همهٔ فایل‌های کش', { icon: 'trash', kind: 'danger', onclick: async () => {
+    const id = st.mirror;
+    if (!await confirmDialog({ title: 'حذف همهٔ فایل‌های کش ' + id, danger: true, ok: 'همه حذف شوند',
+      body: h('p', null, 'همهٔ فایل‌های ذخیره‌شدهٔ این میرور از دیسک پاک می‌شوند. هر فایل با اولین درخواست کاربر دوباره از مبدأ گرفته می‌شود. تنظیمات میرور دست نمی‌خورد و این کار برگشت ندارد') })) return;
+    busy(purgeBtn, async () => {
+      try {
+        const r = await POST('/mirrors/' + encodeURIComponent(id) + '/purge');
+        toast(`${fmtNum(r.deleted)} فایل حذف شد · ${fmtBytes(r.bytes)}` + (r.skipped ? ` · ${fmtNum(r.skipped)} مورد رد شد` : ''));
+        refresh();
+      } catch (e) { showError(e); }
+    });
+  } });
+
   replace(ctx.el,
     h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'فایل‌ها'),
       h('p', null, 'فایل‌های ذخیره‌شده روی دیسک؛ حذف، دانلود دوباره یا بازبینی فوری.')),
-    h('span', { class: 'spacer' }), reconcileBtn),
+    h('span', { class: 'spacer' }), reconcileBtn, purgeBtn),
     card(null, { flush: true, toolbar }, body));
 
   const mirror = () => state.mirrors.find(m => m.id === st.mirror);

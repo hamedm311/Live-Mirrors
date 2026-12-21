@@ -258,3 +258,44 @@ func TestProxyPrefixTokenFreePath(t *testing.T) {
 	}
 	waitStatus(t, e.st, "/alt-php-els/rpm/el/10/x.rpm", model.JobDone)
 }
+
+func TestPurgeMirror(t *testing.T) {
+	e := setup(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("DATA")) })
+	ctx := t.Context()
+	id := e.q.mirrorList()[0].ID
+	for _, p := range []string{"/a/one.rpm", "/a/b/two.rpm"} {
+		if _, err := e.q.Enqueue(ctx, id, p, EnqueueOptions{Reason: ReasonMiss}); err != nil {
+			t.Fatal(err)
+		}
+		waitStatus(t, e.st, p, model.JobDone)
+	}
+	// A file on disk that the database has never seen is purged too.
+	if err := os.WriteFile(filepath.Join(e.root, "a", "stray.rpm"), []byte("xx"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.q.PurgeMirror(ctx, id)
+	if err != nil || res.Deleted != 3 || res.Bytes != 10 || res.Skipped != 0 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if ents, _ := os.ReadDir(e.root); len(ents) != 0 {
+		var names []string
+		for _, x := range ents {
+			names = append(names, x.Name())
+		}
+		// only the hidden temp dir may remain
+		if len(names) != 1 || !strings.HasPrefix(names[0], ".") {
+			t.Fatalf("root not empty: %v", names)
+		}
+	}
+	// The next request fetches the file again.
+	if out, err := e.q.Enqueue(ctx, id, "/a/one.rpm", EnqueueOptions{Reason: ReasonMiss, Force: true}); err != nil || out == store.OutcomeExists {
+		t.Fatalf("out=%v err=%v", out, err)
+	}
+	waitStatus(t, e.st, "/a/one.rpm", model.JobDone)
+	if _, err := os.Stat(filepath.Join(e.root, "a/one.rpm")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.q.PurgeMirror(ctx, "nope"); err == nil {
+		t.Fatal("unknown mirror should fail")
+	}
+}

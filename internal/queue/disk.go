@@ -287,3 +287,49 @@ func (m *Manager) DiskUsage(ctx context.Context) ([]MirrorDisk, error) {
 	}
 	return out, nil
 }
+
+// PurgeResult reports what PurgeMirror removed.
+type PurgeResult struct {
+	Deleted int   `json:"deleted"`
+	Bytes   int64 `json:"bytes"`
+	Skipped int   `json:"skipped"` // being downloaded right now, or not removable
+}
+
+// PurgeMirror deletes every cached file of a mirror, so each one is fetched
+// from the origin again on its next request. Files on disk that the database
+// does not know yet are picked up first; files being downloaded are skipped.
+func (m *Manager) PurgeMirror(ctx context.Context, mirrorID string) (PurgeResult, error) {
+	var res PurgeResult
+	if _, err := m.Reconcile(ctx, mirrorID); err != nil {
+		return res, err
+	}
+	for {
+		// Deleted rows leave the list, so only the skipped ones are stepped over.
+		files, _, err := m.st.ListFiles(ctx, store.FileFilter{MirrorID: mirrorID, Sort: "path", Limit: 500, Offset: res.Skipped})
+		if err != nil {
+			return res, err
+		}
+		if len(files) == 0 {
+			break
+		}
+		for _, f := range files {
+			if err := ctx.Err(); err != nil {
+				return res, err
+			}
+			if m.isActive(mirrorID, f.Path) {
+				res.Skipped++
+				continue
+			}
+			size, err := m.removeFile(ctx, mirrorID, f.Path)
+			if err != nil {
+				res.Skipped++
+				m.log.Warn("purge: file not removed", "mirror", mirrorID, "path", f.Path, "err", err)
+				continue
+			}
+			res.Deleted++
+			res.Bytes += size
+		}
+	}
+	m.log.Info("mirror cache purged by admin", "mirror", mirrorID, "files", res.Deleted, "bytes", res.Bytes, "skipped", res.Skipped)
+	return res, nil
+}

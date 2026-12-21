@@ -84,6 +84,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/files/delete", s.deleteFiles)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/files/refresh", s.refreshFiles)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/reconcile", s.reconcile)
+	mux.HandleFunc("POST /api/v1/mirrors/{id}/purge", s.purge)
 	mux.HandleFunc("GET /api/v1/disk", s.disk)
 	mux.HandleFunc("GET /api/v1/traffic", s.traffic)
 	mux.HandleFunc("GET /api/v1/mirrors/{id}/certificate", s.certificateInfo)
@@ -738,6 +739,21 @@ func (s *Server) refreshFiles(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) reconcile(w http.ResponseWriter, r *http.Request) {
 	res, err := s.Queue.Reconcile(r.Context(), r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, queue.ErrUnknownMirror) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// purge deletes every cached file of a mirror. It keeps going when the client
+// disconnects, so a large mirror is not left half-purged by a browser timeout.
+func (s *Server) purge(w http.ResponseWriter, r *http.Request) {
+	res, err := s.Queue.PurgeMirror(context.WithoutCancel(r.Context()), r.PathValue("id"))
 	if err != nil {
 		if errors.Is(err, queue.ErrUnknownMirror) {
 			writeErr(w, http.StatusNotFound, err)
