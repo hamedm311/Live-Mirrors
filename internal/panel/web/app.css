@@ -379,6 +379,42 @@ table.table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .meter .progress.bad > i { background: var(--bad); }
 .meter .sub { color: var(--text-3); font-size: 13px; line-height: 1.6; }
 
+/* Disk: each filesystem once, then what every mirror holds on it. */
+.fs + .fs { margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--border); }
+.fs-head { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; }
+.fs-head .figure { font-size: 28px; font-weight: 500; line-height: 1.2; }
+.fs-head .cap { color: var(--text-2); font-size: 14px; }
+.fsbar { position: relative; height: 8px; border-radius: 4px; background: var(--surface-3); margin: 16px 0 12px; }
+.fsbar > i {
+  position: absolute; inset: 0; border-radius: 4px; background: var(--meter);
+  transform-origin: right; transform: scaleX(0); transition: transform .3s var(--ease);
+}
+.fsbar.warn > i { background: var(--warn); }
+.fsbar.bad > i { background: var(--bad); }
+/* The reserve line: downloads stop when the fill reaches it. */
+.fsbar > b { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); }
+.fs-meta { display: flex; gap: 4px 16px; flex-wrap: wrap; color: var(--text-3); font-size: 13px; }
+.fs-meta b { color: var(--text); font-weight: 400; }
+.fs-meta.ltr { font-family: var(--mono); font-size: 12px; margin-top: 4px; justify-content: flex-end; }
+.rank { margin-top: 16px; padding-top: 8px; border-top: 1px solid var(--border); }
+.rank-row { display: grid; grid-template-columns: minmax(0, 1fr) 64px minmax(76px, auto); align-items: center; gap: 12px; height: 32px; font-size: 14px; }
+.rank-row a { direction: ltr; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
+.rank-row a:hover { text-decoration: underline; }
+.rank-row .progress { height: 4px; min-width: 0; }
+.rank-row .progress.warn > i { background: var(--warn); }
+.rank-row .progress.bad > i { background: var(--bad); }
+.rank-row .val { color: var(--text-2); font-size: 13px; direction: ltr; text-align: left; white-space: nowrap; }
+.rank-more { display: flex; align-items: center; gap: 8px; min-height: 36px; margin-top: 4px; color: var(--text-3); font-size: 13px; }
+
+/* Health at a glance. */
+.facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px 24px; padding: 16px 20px; }
+.facts .label { color: var(--text-3); font-size: 13px; }
+.facts .value { font-size: 16px; font-weight: 500; }
+.facts .value.bad { color: var(--bad); }
+.facts .value.warn { color: var(--warn); }
+.facts .value small { display: block; color: var(--text-3); font-size: 13px; font-weight: 400; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.facts + .table-wrap { border-top: 1px solid var(--border); }
+
 /* ---------------------------------------------------------------- chart */
 .chart { position: relative; direction: ltr; }
 .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
@@ -506,6 +542,7 @@ pre.code.wrap { white-space: pre-wrap; word-break: break-word; }
   .grid-2, .form-grid { grid-template-columns: minmax(0, 1fr); }
   .rule-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .chart-summary .figure { font-size: 32px; }
+  .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 520px) {
   .kpis { grid-template-columns: minmax(0, 1fr); }

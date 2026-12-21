@@ -267,6 +267,9 @@ type MirrorDisk struct {
 	FSFree     int64  `json:"fs_free"`
 	FSTotal    int64  `json:"fs_total"`
 	FSReserve  int64  `json:"fs_reserve"`
+	// FSDev identifies the filesystem, so a client can show mirrors that
+	// share one disk together instead of repeating its numbers per mirror.
+	FSDev uint64 `json:"fs_dev"`
 }
 
 func (m *Manager) DiskUsage(ctx context.Context) ([]MirrorDisk, error) {
@@ -278,7 +281,7 @@ func (m *Manager) DiskUsage(ctx context.Context) ([]MirrorDisk, error) {
 		}
 		d := MirrorDisk{MirrorID: mir.ID, Root: mir.Root, UsedBytes: used, QuotaBytes: mir.MaxDiskBytes}
 		if info, err := fsStat(mir.Root); err == nil {
-			d.FSFree, d.FSTotal, d.FSReserve = info.free, info.total, m.reserveFor(info.total)
+			d.FSFree, d.FSTotal, d.FSReserve, d.FSDev = info.free, info.total, m.reserveFor(info.total), info.dev
 		}
 		out = append(out, d)
 	}

@@ -864,6 +864,8 @@ async function pageDashboard(ctx) {
   const diskBody = h('div');
   const failBody = h('div');
   const banner = h('div', { class: 'hidden' });
+  const sinceStart = h('span');
+  let diskAll = false;
   let lastDays = [];
 
   replace(ctx.el,
@@ -873,9 +875,9 @@ async function pageDashboard(ctx) {
       trafficBox,
       card('فضای دیسک', { flush: false }, diskBody)),
     h('div', { class: 'grid grid-2', css: { marginTop: '16px' } },
-      card('دانلودهای در جریان', { sub: 'به‌روزرسانی زنده', flush: true }, activeBody),
+      card('دانلودهای در جریان', { sub: sinceStart, flush: true }, activeBody),
       card('آخرین خطاها', { flush: true, actions: h('a', { href: '#/jobs?status=failed', class: 'btn sm ghost' }, 'همه') }, failBody)),
-    h('div', { class: 'stack', css: { marginTop: '16px' } }, healthCard(ctx)));
+    h('div', { class: 'stack', css: { marginTop: '16px' } }, healthCard(ctx, true)));
 
   const loadBanner = () => GET('/alerts?status=firing&limit=5').then(s => ctx.alive && renderBanner(s)).catch(() => {});
   const renderBanner = (s) => {
@@ -899,10 +901,12 @@ async function pageDashboard(ctx) {
     const c = (live && live.counters) || {};
     replace(kpiBox,
       kpi('ترافیک امروز', fmtBytes(today.a + today.b), srcPair(today.hits, today.misses)),
-      kpi('دانلود فعال', fmtNum(live ? live.active.length : 0), `${fmtNum(jobs.queued || 0)} در صف · ${fmtNum(jobs.failed || 0)} ناموفق`),
+      freeKPI(fsGroups(disk)),
       kpi('فایل‌های ذخیره‌شده', fmtBytes(filesBytes), `${fmtNum(files)} فایل در ${fmtNum(state.mirrors.length)} میرور`),
-      kpi('از راه‌اندازی سرویس', live ? fmtSeconds(live.uptime_seconds, 1) : '—',
-        `${fmtBytes(c.bytes_fetched || 0)} دریافت · ${fmtNum(c.completed || 0)} دانلود کامل`));
+      kpi('صف دانلود', fmtNum(live ? live.active.length : 0), [`${fmtNum(jobs.queued || 0)} در صف · `,
+        jobs.failed ? h('a', { href: '#/jobs?status=failed' }, `${fmtNum(jobs.failed)} ناموفق`) : '0 ناموفق']));
+    // What the service did since it started belongs with the live downloads.
+    if (live) replace(sinceStart, `از راه‌اندازی (${fmtSeconds(live.uptime_seconds, 1)}): ${fmtNum(c.completed || 0)} دانلود کامل · `, fmtBytes(c.bytes_fetched || 0));
   };
 
   // Active downloads: rows are updated in place so buttons stay clickable.
@@ -953,7 +957,8 @@ async function pageDashboard(ctx) {
 
   const renderDisk = () => {
     if (!disk.length) { replace(diskBody, h('div', { class: 'empty' }, 'میروری تعریف نشده است')); return; }
-    replace(diskBody, disk.map(diskMeter));
+    const groups = fsGroups(disk);
+    replace(diskBody, groups.map(g => fsBlock(g, groups.length > 1, diskAll, () => { diskAll = !diskAll; renderDisk(); })));
   };
 
   const renderFails = (jobs) => {
@@ -989,6 +994,79 @@ async function pageDashboard(ctx) {
     renderKPIs();
     loadBanner();
   }, 20000);
+}
+
+// Mirrors usually share a filesystem: group them, so its numbers appear once.
+function fsGroups(disk) {
+  const by = new Map();
+  for (const d of disk || []) {
+    const key = d.fs_total > 0 ? (d.fs_dev || `${d.fs_total}:${d.fs_free}`) : 'unknown';
+    let g = by.get(key);
+    if (!g) by.set(key, g = { total: d.fs_total, free: d.fs_free, reserve: d.fs_reserve, mirrors: [], mine: 0 });
+    g.mirrors.push(d);
+    g.mine += d.used_bytes;
+  }
+  const out = [...by.values()];
+  for (const g of out) {
+    g.mirrors.sort((a, b) => b.used_bytes - a.used_bytes);
+    g.room = g.free - g.reserve; // what downloads may still use
+    g.state = !(g.total > 0) ? '' : g.room <= 0 ? 'bad' : g.free < 2 * g.reserve ? 'warn' : '';
+  }
+  return out.sort((a, b) => a.room - b.room); // tightest first
+}
+
+// Downloads stop when free space reaches the reserve, so that is the line
+// that matters, not how full the disk looks.
+function fsStatus(g) {
+  if (g.state === 'bad') return h('span', { class: 'badge bad' }, 'دانلود متوقف: به حد رزرو رسیده');
+  if (g.state === 'warn') return h('span', { class: 'badge warn' }, 'نزدیک حد رزرو');
+  return null;
+}
+
+function freeKPI(groups) {
+  const g = groups.find(x => x.total > 0);
+  if (!g) return kpi('فضای آزاد', '—', 'اطلاعات دیسک در دسترس نیست');
+  return kpi('فضای آزاد', fmtBytes(g.free), fsStatus(g) || ['از ', fmtBytes(g.total), ' · ', fmtBytes(g.room), ' تا حد رزرو']);
+}
+
+function fsBlock(g, labelled, showAll, toggle) {
+  const TOP = 6;
+  const rows = showAll ? g.mirrors : g.mirrors.slice(0, TOP);
+  const rest = g.mirrors.slice(rows.length);
+  const max = Math.max(1, ...g.mirrors.map(d => d.quota_bytes > 0 ? 0 : d.used_bytes));
+  const rank = h('div', { class: 'rank' }, rows.map(d => {
+    const quota = d.quota_bytes > 0;
+    const frac = quota ? d.used_bytes / d.quota_bytes : d.used_bytes / max;
+    const bar = progressBar(Math.min(1, frac), 1);
+    if (quota) { bar.classList.toggle('warn', frac >= 0.85 && frac < 0.95); bar.classList.toggle('bad', frac >= 0.95); }
+    return h('div', { class: 'rank-row' },
+      h('a', { href: '#/mirrors/' + encodeURIComponent(d.mirror_id) + '/stats', title: d.root }, d.mirror_id),
+      bar,
+      h('span', { class: 'val' }, fmtBytes(d.used_bytes), quota && [' / ', fmtBytes(d.quota_bytes)]));
+  }),
+  g.mirrors.length > TOP && h('div', { class: 'rank-more' },
+    rest.length ? [`${fmtNum(rest.length)} میرور دیگر · `, fmtBytes(rest.reduce((n, d) => n + d.used_bytes, 0))] : null,
+    h('span', { class: 'spacer' }),
+    btn(showAll ? 'فقط بزرگ‌ترین‌ها' : 'نمایش همه', { size: 'sm', kind: 'ghost', onclick: toggle })));
+  if (!(g.total > 0)) return h('div', { class: 'fs' }, h('div', { class: 'fs-meta' }, 'اطلاعات فایل‌سیستم در دسترس نیست'), rank);
+
+  const used = g.total - g.free;
+  const fill = h('i'), mark = h('b', { title: 'حد رزرو' });
+  fill.style.transform = `scaleX(${Math.min(1, used / g.total).toFixed(4)})`;
+  mark.style.left = Math.min(100, (g.reserve / g.total) * 100).toFixed(2) + '%';
+  return h('div', { class: 'fs' },
+    h('div', { class: 'fs-head' },
+      h('span', { class: 'figure' }, fmtBytes(g.free)), h('span', { class: 'cap' }, 'آزاد از ', fmtBytes(g.total)),
+      h('span', { class: 'spacer' }), fsStatus(g)),
+    h('div', { class: ['fsbar', g.state], role: 'img',
+      'aria-label': `${fmtPct(used / g.total)} از دیسک پر است` }, fill, mark),
+    h('div', { class: 'fs-meta' },
+      h('span', null, 'میرورها ', h('b', null, fmtBytes(g.mine))),
+      h('span', null, 'سایر داده‌ها ', h('b', null, fmtBytes(Math.max(0, used - g.mine)))),
+      h('span', null, 'رزرو ', h('b', null, fmtBytes(g.reserve))),
+      g.state === '' && h('span', null, h('b', null, fmtBytes(g.room)), ' تا حد رزرو')),
+    labelled && h('div', { class: 'fs-meta ltr' }, g.mirrors[0].root),
+    rank);
 }
 
 function diskMeter(d) {
@@ -1899,18 +1977,55 @@ function healthTable(list) {
 }
 
 // healthCard polls /monitor and offers a "check now" button.
-function healthCard(ctx) {
+// On the dashboard the health card answers "is anything wrong?": four facts
+// and only the mirrors that need attention; the full table is one click away.
+function healthFacts(list) {
+  const on = list.filter(m => m.enabled);
+  const probed = on.filter(m => m.probe);
+  const up = probed.filter(m => m.probe.up);
+  const down = probed.length - up.length;
+  const slow = up.reduce((a, m) => (!a || m.probe.latency_ms > a.probe.latency_ms ? m : a), null);
+  const certs = on.filter(m => m.certificate && !m.certificate.error);
+  const soon = certs.reduce((a, m) => (!a || m.certificate.days_left < a.certificate.days_left ? m : a), null);
+  const fact = (label, value, note, cls) => h('div', null, h('div', { class: 'label' }, label),
+    h('div', { class: ['value', cls] }, value, note && h('small', { class: 'ltr' }, note)));
+  return h('div', { class: 'facts' },
+    fact('مبدأهای در دسترس', `${fmtNum(up.length)} از ${fmtNum(on.length)}`, probed.length < on.length && `${fmtNum(on.length - probed.length)} بررسی‌نشده`),
+    fact('مبدأ قطع', fmtNum(down), null, down ? 'bad' : null),
+    fact('کندترین پاسخ', slow ? ltr(`${slow.probe.latency_ms} ms`) : '—', slow && slow.id),
+    fact('زودترین انقضای گواهی', soon ? `${fmtNum(soon.certificate.days_left)} روز` : '—', soon && soon.id,
+      soon && (soon.certificate.days_left <= 7 ? 'bad' : soon.certificate.days_left <= 21 ? 'warn' : null)));
+}
+function healthIssues(list) {
+  return list.filter(m => m.enabled && ((m.probe && !m.probe.up) ||
+    (m.certificate && (m.certificate.error || m.certificate.days_left <= 21))));
+}
+function healthCard(ctx, compact) {
   const body = h('div', null, h('div', { class: 'empty' }, h('span', { class: 'spinner' })));
+  let last = null, showAll = false;
+  const render = (list) => {
+    last = list;
+    if (!compact) { replace(body, healthTable(list)); return; }
+    const issues = healthIssues(list);
+    const rows = showAll ? list : issues;
+    replace(body, healthFacts(list),
+      rows.length ? healthTable(rows) : null,
+      list.length ? h('div', { class: 'pager' },
+        showAll ? `همهٔ ${fmtNum(list.length)} میرور` : issues.length ? `${fmtNum(issues.length)} میرور نیاز به رسیدگی دارد` : 'همهٔ مبدأها و گواهی‌ها سالم‌اند',
+        h('span', { class: 'spacer' }),
+        btn(showAll ? 'فقط موارد مشکل‌دار' : `نمایش همهٔ ${fmtNum(list.length)} میرور`, { size: 'sm', kind: 'ghost',
+          onclick: () => { showAll = !showAll; render(last); } })) : null);
+  };
   const checkBtn = btn('بررسی اکنون', { size: 'sm', icon: 'refresh', onclick: () => busy(checkBtn, async () => {
     try {
       const list = await POST('/monitor/check');
-      if (ctx.alive) replace(body, healthTable(list));
+      if (ctx.alive) render(list);
       toast('بررسی مبدأها و گواهی‌ها انجام شد');
     } catch (e) { showError(e); }
   }) });
   ctx.poll(async () => {
     const list = await GET('/monitor');
-    if (ctx.alive) replace(body, healthTable(list));
+    if (ctx.alive) render(list);
   }, 30000);
   return card('سلامت مبدأها و گواهی‌ها', { flush: true, actions: checkBtn }, body);
 }
