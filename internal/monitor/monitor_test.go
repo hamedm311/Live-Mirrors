@@ -146,7 +146,7 @@ func TestChecks(t *testing.T) {
 	}
 	now := time.Now()
 	for _, p := range []string{"/a", "/b", "/c", "/d", "/e"} {
-		_, id, err := e.st.Enqueue(ctx, "da", p, "miss", now, time.Minute, false)
+		_, id, err := e.st.Enqueue(ctx, "da", p, "miss", now, time.Minute, false, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -155,7 +155,7 @@ func TestChecks(t *testing.T) {
 		}
 	}
 	for _, p := range []string{"/q1", "/q2"} {
-		if _, _, err := e.st.Enqueue(ctx, "da", p, "miss", now, time.Minute, false); err != nil {
+		if _, _, err := e.st.Enqueue(ctx, "da", p, "miss", now, time.Minute, false, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

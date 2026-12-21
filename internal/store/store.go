@@ -183,6 +183,9 @@ var migrations = [][]string{
 		`ALTER TABLE mirrors ADD COLUMN origin_auth TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE mirrors ADD COLUMN origin_auth_secret TEXT NOT NULL DEFAULT ''`,
 	},
+	{ // 6: the client that last requested a queued file
+		`ALTER TABLE jobs ADD COLUMN client_ip TEXT NOT NULL DEFAULT ''`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -357,14 +360,14 @@ func (s *Store) DeleteMirror(ctx context.Context, id string) error {
 // ---------------------------------------------------------------- jobs
 
 const jobCols = `id, mirror_id, path, status, reason, attempts, next_attempt_at, last_error, http_status,
-	bytes_total, bytes_done, miss_count, created_at, updated_at, started_at, finished_at`
+	bytes_total, bytes_done, miss_count, created_at, updated_at, started_at, finished_at, client_ip`
 
 func scanJob(sc scanner) (model.Job, error) {
 	var j model.Job
 	var status string
 	var next, created, updated, started, finished int64
 	err := sc.Scan(&j.ID, &j.MirrorID, &j.Path, &status, &j.Reason, &j.Attempts, &next, &j.LastError,
-		&j.HTTPStatus, &j.BytesTotal, &j.BytesDone, &j.MissCount, &created, &updated, &started, &finished)
+		&j.HTTPStatus, &j.BytesTotal, &j.BytesDone, &j.MissCount, &created, &updated, &started, &finished, &j.ClientIP)
 	j.Status = model.JobStatus(status)
 	j.NextAttemptAt = ptrUnix(next)
 	j.CreatedAt, j.UpdatedAt = fromUnix(created), fromUnix(updated)
@@ -385,8 +388,9 @@ const (
 
 // Enqueue records a request for (mirror, path). There is at most one job row
 // per file, so concurrent misses for the same file collapse into one download.
+// clientIP (may be empty) is the requester; the row keeps the latest one.
 func (s *Store) Enqueue(ctx context.Context, mirrorID, path, reason string, now time.Time,
-	negativeTTL time.Duration, force bool) (EnqueueOutcome, int64, error) {
+	negativeTTL time.Duration, force bool, clientIP string) (EnqueueOutcome, int64, error) {
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -408,8 +412,8 @@ func (s *Store) Enqueue(ctx context.Context, mirrorID, path, reason string, now 
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		res, err := tx.ExecContext(ctx, `INSERT INTO jobs (mirror_id, path, status, reason, next_attempt_at,
-			miss_count, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)`,
-			mirrorID, path, model.JobQueued, reason, ts, misses, ts, ts)
+			miss_count, created_at, updated_at, client_ip) VALUES (?,?,?,?,?,?,?,?,?)`,
+			mirrorID, path, model.JobQueued, reason, ts, misses, ts, ts, clientIP)
 		if err != nil {
 			return "", 0, err
 		}
@@ -434,10 +438,11 @@ func (s *Store) Enqueue(ctx context.Context, mirrorID, path, reason string, now 
 		if requeue {
 			_, err = tx.ExecContext(ctx, `UPDATE jobs SET status=?, reason=?, attempts=0, next_attempt_at=?,
 				last_error='', http_status=0, bytes_total=-1, bytes_done=0, miss_count=miss_count+?,
-				started_at=0, finished_at=0, updated_at=? WHERE id=?`, model.JobQueued, reason, ts, misses, ts, id)
+				started_at=0, finished_at=0, updated_at=?, client_ip=? WHERE id=?`, model.JobQueued, reason, ts, misses, ts, clientIP, id)
 			outcome = OutcomeRequeued
 		} else {
-			_, err = tx.ExecContext(ctx, `UPDATE jobs SET miss_count=miss_count+?, updated_at=? WHERE id=?`, misses, ts, id)
+			_, err = tx.ExecContext(ctx, `UPDATE jobs SET miss_count=miss_count+?, updated_at=?,
+				client_ip=CASE WHEN ?='' THEN client_ip ELSE ? END WHERE id=?`, misses, ts, clientIP, clientIP, id)
 		}
 		if err != nil {
 			return "", 0, err
@@ -590,8 +595,8 @@ func (s *Store) ListJobs(ctx context.Context, f JobFilter) ([]model.Job, int, er
 		args = append(args, f.Status)
 	}
 	if f.Search != "" {
-		where = append(where, "instr(path, ?) > 0")
-		args = append(args, f.Search)
+		where = append(where, "(instr(path, ?) > 0 OR client_ip = ?)")
+		args = append(args, f.Search, f.Search)
 	}
 	cond := ""
 	if len(where) > 0 {

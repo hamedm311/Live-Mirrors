@@ -30,6 +30,7 @@ type Event struct {
 	Status   string `json:"status"`
 	Cache    string `json:"cache"`
 	Bytes    string `json:"bytes"`
+	IP       string `json:"ip"` // client address; absent from older nginx configs
 }
 
 func (e Event) IsHit() bool { return e.Cache == "HIT" }

@@ -1600,7 +1600,7 @@ async function pageJobs(ctx) {
   const statusSel = h('select', { class: 'input sm', 'aria-label': 'وضعیت', onchange: () => { st.status = statusSel.value; st.offset = 0; refresh(); } },
     h('option', { value: '' }, 'همهٔ وضعیت‌ها'),
     Object.entries(STATUS).map(([k, [l]]) => h('option', { value: k, selected: st.status === k }, l)));
-  const search = h('input', { class: 'input sm search ltr', type: 'search', placeholder: 'جستجوی مسیر…', value: st.q, 'aria-label': 'جستجو',
+  const search = h('input', { class: 'input sm search ltr', type: 'search', placeholder: 'جستجوی مسیر یا آی‌پی…', value: st.q, 'aria-label': 'جستجو',
     oninput: debounce(() => { st.q = search.value.trim(); st.offset = 0; refresh(); }, 300) });
   const auto = h('input', { type: 'checkbox', checked: true });
   const toolbar = h('div', { class: 'toolbar' },
@@ -1611,7 +1611,7 @@ async function pageJobs(ctx) {
 
   replace(ctx.el,
     h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'صف دانلود'),
-      h('p', null, 'هر فایل یک ردیف دارد؛ درخواست‌های تکراری در همان ردیف شمرده می‌شوند.'))),
+      h('p', null, 'هر فایل یک ردیف دارد؛ درخواست‌های تکراری در همان ردیف شمرده می‌شوند و آی‌پی آخرین درخواست‌کننده نشان داده می‌شود'))),
     card(null, { flush: true, toolbar }, body));
 
   const render = (data) => {
@@ -1631,6 +1631,7 @@ async function pageJobs(ctx) {
           ? h('div', null, progressBar(j.bytes_done, j.bytes_total), h('span', { class: 'faint small' }, fmtBytes(j.bytes_done)))
           : (j.bytes_total > 0 ? fmtBytes(j.bytes_total) : '—')),
         h('td', { class: 'num' }, fmtNum(j.miss_count)),
+        h('td', { class: 'ip' }, j.client_ip || '—'),
         h('td', null, timeEl(j.updated_at)),
         h('td', { class: 'actions' },
           canCancel && btn('', { icon: 'x', size: 'sm', kind: 'ghost', title: 'لغو', onclick: (e) => busy(e.currentTarget, async () => {
@@ -1642,7 +1643,7 @@ async function pageJobs(ctx) {
     });
     replace(body, table(
       [{ label: '#', cls: 'num' }, { label: 'میرور' }, { label: 'مسیر' }, { label: 'وضعیت' }, { label: 'دلیل' },
-        { label: 'حجم', cls: 'num' }, { label: 'درخواست', cls: 'num' }, { label: 'آخرین تغییر' }, { label: '' }],
+        { label: 'حجم', cls: 'num' }, { label: 'درخواست', cls: 'num' }, { label: 'آی‌پی کاربر' }, { label: 'آخرین تغییر' }, { label: '' }],
       rows, 'موردی در صف نیست'),
     data.total > limit && pager(data.total, st.offset, limit, (o) => { st.offset = o; refresh(); }));
   };

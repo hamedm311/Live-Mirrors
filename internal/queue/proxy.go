@@ -110,7 +110,7 @@ func (m *Manager) serveProxy(client *http.Client, w http.ResponseWriter, r *http
 	m.recordMiss(mir.ID, n)
 	if r.Method == http.MethodGet && resp.StatusCode == http.StatusOK &&
 		!strings.HasSuffix(canonical, "/") && !mir.Policy(canonical).NoStore {
-		if _, err := m.Enqueue(context.WithoutCancel(r.Context()), mir.ID, canonical, EnqueueOptions{Reason: ReasonMiss}); err != nil {
+		if _, err := m.Enqueue(context.WithoutCancel(r.Context()), mir.ID, canonical, EnqueueOptions{Reason: ReasonMiss, ClientIP: r.Header.Get("X-Real-IP")}); err != nil {
 			m.log.Debug("origin-auth proxy: miss not queued", "mirror", mir.ID, "path", canonical, "err", err)
 		}
 	}

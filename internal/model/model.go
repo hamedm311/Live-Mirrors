@@ -393,8 +393,11 @@ type Job struct {
 	BytesTotal    int64      `json:"bytes_total"`
 	BytesDone     int64      `json:"bytes_done"`
 	MissCount     int        `json:"miss_count"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	StartedAt     *time.Time `json:"started_at,omitempty"`
-	FinishedAt    *time.Time `json:"finished_at,omitempty"`
+	// ClientIP is the address of the client whose request last asked for the
+	// file (empty for manual and refresh jobs).
+	ClientIP   string     `json:"client_ip,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }

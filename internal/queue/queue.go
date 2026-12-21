@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -371,7 +372,7 @@ func (m *Manager) HandleNotify(ctx context.Context, ev notify.Event) {
 		m.counters.Ignored.Add(1) // directory listing: proxied only, never stored
 		return
 	}
-	out, err := m.Enqueue(ctx, mir.ID, ev.URI, EnqueueOptions{Reason: ReasonMiss})
+	out, err := m.Enqueue(ctx, mir.ID, ev.URI, EnqueueOptions{Reason: ReasonMiss, ClientIP: ev.IP})
 	if err != nil {
 		m.counters.Ignored.Add(1)
 		m.log.Warn("miss not queued", "mirror", mir.ID, "uri", ev.URI, "err", err)
@@ -386,6 +387,8 @@ type EnqueueOptions struct {
 	Force bool
 	// Refresh downloads the file again even though it is on disk.
 	Refresh bool
+	// ClientIP is the address of the client whose request caused the job.
+	ClientIP string
 }
 
 // Enqueue queues a file of a mirror for download.
@@ -419,7 +422,7 @@ func (m *Manager) Enqueue(ctx context.Context, mirrorID, rawPath string, o Enque
 	if o.Reason == "" {
 		o.Reason = ReasonManual
 	}
-	out, _, err := m.st.Enqueue(ctx, mirrorID, p, o.Reason, time.Now(), m.cfg.NegativeTTL, o.Force || o.Refresh)
+	out, _, err := m.st.Enqueue(ctx, mirrorID, p, o.Reason, time.Now(), m.cfg.NegativeTTL, o.Force || o.Refresh, cleanIP(o.ClientIP))
 	if err != nil {
 		return "", err
 	}
@@ -430,6 +433,14 @@ func (m *Manager) Enqueue(ctx context.Context, mirrorID, rawPath string, o Enque
 		m.kick()
 	}
 	return out, nil
+}
+
+// cleanIP keeps only a well-formed IP address (the value comes from nginx).
+func cleanIP(s string) string {
+	if a, err := netip.ParseAddr(strings.TrimSpace(s)); err == nil {
+		return a.Unmap().String()
+	}
+	return ""
 }
 
 func (m *Manager) seenRecently(k missKey) bool {

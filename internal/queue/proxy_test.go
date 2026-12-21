@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"livemirror/internal/model"
+	"livemirror/internal/store"
 )
 
 type fakeTokens struct {
@@ -201,5 +202,22 @@ func TestProxyAutoBadOriginalHeader(t *testing.T) {
 	rec := autoGet(e, "/alt-php-els/rpm/el/9/x.rpm", "/alt-php-els/../../etc/passwd")
 	if rec.Code != 200 || rec.Body.String() != "ELS:rpm/el/9/x.rpm" {
 		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMissRecordsClientIP(t *testing.T) {
+	e, _ := setupAuto(t, nil)
+	req := httptest.NewRequest(http.MethodGet, "/alt-common/x.rpm", nil)
+	req.Host = "directadmin.hostbaran.com"
+	req.Header.Set("X-LiveMirror-Request", "/alt-common/rpm/x.rpm")
+	req.Header.Set("X-Real-IP", "203.0.113.7")
+	e.q.ProxyHandler().ServeHTTP(httptest.NewRecorder(), req)
+	waitStatus(t, e.st, "/alt-common/rpm/x.rpm", model.JobDone)
+	jobs, _, err := e.st.ListJobs(t.Context(), store.JobFilter{Search: "203.0.113.7"})
+	if err != nil || len(jobs) != 1 || jobs[0].ClientIP != "203.0.113.7" {
+		t.Fatalf("jobs=%+v err=%v", jobs, err)
+	}
+	if cleanIP("1.2.3.4<script>") != "" || cleanIP("::ffff:1.2.3.4") != "1.2.3.4" {
+		t.Fatal("cleanIP")
 	}
 }

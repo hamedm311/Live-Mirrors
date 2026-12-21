@@ -336,6 +336,7 @@ table.table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .table tbody tr:hover td { background: var(--surface-2); }
 .table td.num, .table th.num { text-align: left; white-space: nowrap; }
 .table .path { direction: ltr; text-align: right; font-family: var(--mono); font-size: 13px; word-break: break-all; min-width: 220px; }
+.table .ip { direction: ltr; text-align: right; font-family: var(--mono); font-size: 13px; white-space: nowrap; color: var(--text-2); }
 .table .actions { white-space: nowrap; text-align: left; }
 .table .sel { width: 40px; }
 .empty { padding: 40px 20px; text-align: center; color: var(--text-3); font-size: 14px; }

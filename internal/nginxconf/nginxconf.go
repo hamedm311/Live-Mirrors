@@ -201,6 +201,7 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-LiveMirror-Mirror "{{.ID}}";
         proxy_set_header X-LiveMirror-Request $request_uri;
+        proxy_set_header X-Real-IP $remote_addr;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Accept-Encoding "";
