@@ -1507,6 +1507,8 @@ function originAuthCard(m) {
     const prefix = h('textarea', { class: 'input ltr', rows: 3, spellcheck: 'false',
       placeholder: 'خالی = تشخیص خودکار\nیا: /alt-php-els\n/alt-ruby-els' }, (cfg.token_prefixes || []).join('\n'));
     const seg = h('input', { class: 'input ltr sm', type: 'number', min: 1, max: 8, value: cfg.token_segment || 2 });
+    const pub = h('textarea', { class: 'input ltr', rows: 2, spellcheck: 'false',
+      placeholder: 'مثلاً: /alt-common' }, (cfg.public_prefixes || []).join('\n'));
     const cmd = h('input', { class: 'input ltr', value: (cfg.command || []).join(' '),
       placeholder: (cfg.helper_dir || '/opt/livemirror/token-helpers') + '/cln-token.sh', spellcheck: 'false' });
     // The key is write-only: show whether one is stored, let the admin replace it.
@@ -1514,10 +1516,12 @@ function originAuthCard(m) {
       placeholder: cfg.has_secret ? '••••••• (تنظیم‌شده؛ برای تغییر مقدار جدید وارد کنید)' : 'کلید لایسنس (license.key)' });
     const fields = h('div', { class: 'stack', css: { marginTop: '12px' } },
       field('پیشوندهای مسیر توکن (اختیاری، هر کدام یک خط)', prefix,
-        'خالی بگذارید تا قطعهٔ «جایگاه توکن» (هر مقداری باشد) خودکار توکن حساب شود — برای مبدأهایی مثل TuxCare که مسیرشان /<محصول>/<توکن>/… است. اگر میرور مسیر بدون توکن هم دارد، پیشوندها را دستی بدهید؛ مثل /alt-php-els'),
+        'خالی بگذارید تا قطعهٔ «جایگاه توکن» (هر مقداری باشد) خودکار توکن حساب شود — برای مبدأهایی مثل TuxCare که مسیرشان /<محصول>/<توکن>/… است'),
       h('div', { class: 'form-grid' },
         field('جایگاه توکن در مسیر (حالت خودکار)', seg, 'توکن چندمین بخش مسیر است؛ پیش‌فرض 2 یعنی /<محصول>/<توکن>/… . فقط وقتی پیشوندی نداده‌اید استفاده می‌شود.'),
         field('برنامهٔ تولید توکن', cmd, 'مسیر مطلق داخل ' + (cfg.helper_dir || '/opt/livemirror/token-helpers'))),
+      field('مسیرهای عمومی بدون توکن (اختیاری، حالت خودکار)', pub,
+        'محصولاتی که مبدأ بدون توکن می‌دهد (مثل /alt-common) خودکار شناسایی می‌شوند: میرور یک بار بدون توکن می‌پرسد و اگر 401 نگرفت، مسیر را دست نمی‌زند. اینجا می‌توانید آن‌ها را از قبل مشخص کنید'),
       field('کلید لایسنس', key, 'فقط نوشتنی؛ هیچ‌وقت در پنل یا لاگ نمایش داده نمی‌شود. به برنامهٔ تولید توکن داده می‌شود.'));
     const status = h('div', { class: 'small', css: { marginTop: '8px' } });
     if (cfg.configured && cfg.status) {
@@ -1531,7 +1535,7 @@ function originAuthCard(m) {
     const save = btn('ذخیرهٔ احراز هویت مبدأ', { kind: 'primary', icon: 'check', onclick: () => busy(save, async () => {
       msg.className = 'hidden';
       try {
-        const payload = { token_prefixes: prefix.value.split('\n').map(x => x.trim()).filter(Boolean), token_segment: Number(seg.value) || 2, command: cmd.value.trim().split(/\s+/).filter(Boolean) };
+        const payload = { token_prefixes: prefix.value.split('\n').map(x => x.trim()).filter(Boolean), token_segment: Number(seg.value) || 2, public_prefixes: pub.value.split('\n').map(x => x.trim()).filter(Boolean), command: cmd.value.trim().split(/\s+/).filter(Boolean) };
         if (key.value) payload.secret = key.value;
         await api('PUT', '/mirrors/' + encodeURIComponent(m.id) + '/origin-auth', payload);
         toast('احراز هویت مبدأ ذخیره شد');

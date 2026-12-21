@@ -152,7 +152,9 @@ func TestRenderOriginAuthAuto(t *testing.T) {
 	out := string(b)
 	for _, want := range []string{
 		`rewrite "^(/[^/]+)/[^/]+(/.*)$" "$1$2" break;`,
-		"try_files $uri @livemirror_auth;",
+		"set $lm_orig $uri;",
+		"try_files $lm_orig $uri @livemirror_auth;",
+		"proxy_set_header X-LiveMirror-Request $request_uri;",
 		"location @livemirror_auth {",
 	} {
 		if !strings.Contains(out, want) {

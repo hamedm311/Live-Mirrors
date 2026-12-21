@@ -15,13 +15,14 @@ import (
 // originAuthView is the panel's view of a mirror's origin authentication. It
 // never contains the license key.
 type originAuthView struct {
-	Configured    bool               `json:"configured"`
-	TokenPrefixes []string           `json:"token_prefixes"`
-	TokenSegment  int                `json:"token_segment"`
-	Command       []string           `json:"command"`
-	HasSecret     bool               `json:"has_secret"`
-	HelperDir     string             `json:"helper_dir"`
-	Status        *originauth.Status `json:"status,omitempty"`
+	Configured     bool               `json:"configured"`
+	TokenPrefixes  []string           `json:"token_prefixes"`
+	TokenSegment   int                `json:"token_segment"`
+	PublicPrefixes []string           `json:"public_prefixes"`
+	Command        []string           `json:"command"`
+	HasSecret      bool               `json:"has_secret"`
+	HelperDir      string             `json:"helper_dir"`
+	Status         *originauth.Status `json:"status,omitempty"`
 }
 
 func (s *Server) getOriginAuth(w http.ResponseWriter, r *http.Request) {
@@ -35,6 +36,7 @@ func (s *Server) getOriginAuth(w http.ResponseWriter, r *http.Request) {
 		v.Configured = true
 		v.TokenPrefixes = m.OriginAuth.TokenPrefixes
 		v.TokenSegment = m.OriginAuth.TokenSegment
+		v.PublicPrefixes = m.OriginAuth.PublicPrefixes
 		v.Command = m.OriginAuth.Command
 		v.HasSecret = m.OriginAuthSecret != ""
 		if s.TokenStatus != nil {
@@ -48,10 +50,11 @@ func (s *Server) getOriginAuth(w http.ResponseWriter, r *http.Request) {
 // originAuthInput is the body of PUT. Secret is optional: when it is nil the
 // stored key is kept; when it is an empty string the key is cleared.
 type originAuthInput struct {
-	TokenPrefixes []string `json:"token_prefixes"`
-	TokenSegment  int      `json:"token_segment"`
-	Command       []string `json:"command"`
-	Secret        *string  `json:"secret"`
+	TokenPrefixes  []string `json:"token_prefixes"`
+	TokenSegment   int      `json:"token_segment"`
+	PublicPrefixes []string `json:"public_prefixes"`
+	Command        []string `json:"command"`
+	Secret         *string  `json:"secret"`
 }
 
 func (s *Server) setOriginAuth(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +70,7 @@ func (s *Server) setOriginAuth(w http.ResponseWriter, r *http.Request) {
 		if err := s.validateHelper(in.Command); err != nil {
 			return err
 		}
-		auth := &model.OriginAuth{TokenPrefixes: in.TokenPrefixes, TokenSegment: in.TokenSegment, Command: in.Command}
+		auth := &model.OriginAuth{TokenPrefixes: in.TokenPrefixes, TokenSegment: in.TokenSegment, PublicPrefixes: in.PublicPrefixes, Command: in.Command}
 		m.OriginAuth = auth
 		if in.Secret != nil {
 			m.OriginAuthSecret = *in.Secret

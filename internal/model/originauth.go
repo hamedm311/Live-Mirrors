@@ -38,6 +38,11 @@ type OriginAuth struct {
 	// TokenSegment is the 1-based path position of the token in automatic mode
 	// (0 means the default, 2: the second segment, e.g. /alt-php-els/<TOKEN>/...).
 	TokenSegment int `json:"token_segment,omitempty"`
+	// PublicPrefixes (automatic mode only) are path prefixes the origin serves
+	// without a token, e.g. ["/alt-common"]: their paths are cached and fetched
+	// unchanged. Products not listed are classified automatically by asking the
+	// origin once without a token (401/403 means a token is needed).
+	PublicPrefixes []string `json:"public_prefixes,omitempty"`
 	// Command is the argv of a helper that prints one current token to stdout.
 	// The license key is handed to it out of band (never on the command line).
 	Command []string `json:"command"`
@@ -52,11 +57,12 @@ const maxTokenLen = 16384
 // single token_prefix string (stored data and older clients).
 func (a *OriginAuth) UnmarshalJSON(b []byte) error {
 	var r struct {
-		TokenPrefix   string   `json:"token_prefix"`
-		TokenPrefixes []string `json:"token_prefixes"`
-		TokenSegment  int      `json:"token_segment"`
-		Command       []string `json:"command"`
-		HasSecret     bool     `json:"has_secret"`
+		TokenPrefix    string   `json:"token_prefix"`
+		TokenPrefixes  []string `json:"token_prefixes"`
+		TokenSegment   int      `json:"token_segment"`
+		PublicPrefixes []string `json:"public_prefixes"`
+		Command        []string `json:"command"`
+		HasSecret      bool     `json:"has_secret"`
 	}
 	if err := json.Unmarshal(b, &r); err != nil {
 		return err
@@ -66,6 +72,7 @@ func (a *OriginAuth) UnmarshalJSON(b []byte) error {
 		a.TokenPrefixes = append(a.TokenPrefixes, r.TokenPrefix)
 	}
 	a.TokenSegment = r.TokenSegment
+	a.PublicPrefixes = r.PublicPrefixes
 	a.Command = r.Command
 	a.HasSecret = r.HasSecret
 	return nil
@@ -87,25 +94,17 @@ func (a *OriginAuth) seg() int {
 func (a *OriginAuth) Normalize() error {
 	var errs []error
 
-	seen := map[string]bool{}
-	var prefixes []string
-	for _, p := range a.TokenPrefixes {
-		p = strings.TrimRight(strings.TrimSpace(p), "/")
-		if p == "" || seen[p] {
-			continue
-		}
-		if len(p) > 512 || !tokenPrefixRe.MatchString(p) {
-			errs = append(errs, errors.New("token prefix must be a path of /letters-digits-_- segments (e.g. /alt-php-els)"))
-			continue
-		}
-		seen[p] = true
-		prefixes = append(prefixes, p)
+	prefixes, err := cleanPrefixes(a.TokenPrefixes, "token prefix")
+	if err != nil {
+		errs = append(errs, err)
 	}
 	a.TokenPrefixes = prefixes
-	if len(prefixes) > 50 {
-		errs = append(errs, errors.New("at most 50 token prefixes"))
-	}
 	if len(prefixes) == 0 {
+		pub, err := cleanPrefixes(a.PublicPrefixes, "public path")
+		if err != nil {
+			errs = append(errs, err)
+		}
+		a.PublicPrefixes = pub
 		// Automatic mode: the token is the TokenSegment-th path segment.
 		if a.TokenSegment == 0 {
 			a.TokenSegment = 2
@@ -114,7 +113,8 @@ func (a *OriginAuth) Normalize() error {
 			errs = append(errs, errors.New("token_segment must be between 1 and 8"))
 		}
 	} else {
-		a.TokenSegment = 0 // not used in prefix mode
+		a.TokenSegment = 0     // not used in prefix mode
+		a.PublicPrefixes = nil // prefix mode: everything else is already public
 	}
 
 	var cmd []string
@@ -137,6 +137,50 @@ func (a *OriginAuth) Normalize() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// cleanPrefixes trims, dedupes and validates a list of path prefixes.
+func cleanPrefixes(in []string, what string) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	var err error
+	for _, p := range in {
+		p = strings.TrimRight(strings.TrimSpace(p), "/")
+		if p == "" || seen[p] {
+			continue
+		}
+		if len(p) > 512 || !tokenPrefixRe.MatchString(p) {
+			err = errors.New(what + " must be a path of /letters-digits-_- segments (e.g. /alt-php-els)")
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	if len(out) > 50 {
+		err = errors.Join(err, errors.New("at most 50 entries per "+what+" list"))
+	}
+	return out, err
+}
+
+// Product returns the part of p before the token position in automatic mode
+// (e.g. "/alt-common" for /alt-common/rpm/x), or "" when p is too shallow to
+// carry a token. The origin decides per product whether a token is needed.
+func (a *OriginAuth) Product(p string) string {
+	segs := splitPath(p)
+	if len(segs) < a.seg() {
+		return ""
+	}
+	return "/" + strings.Join(segs[:a.seg()-1], "/")
+}
+
+// ListedPublic reports whether p is under one of the configured public prefixes.
+func (a *OriginAuth) ListedPublic(p string) bool {
+	for _, pre := range a.PublicPrefixes {
+		if p == pre || strings.HasPrefix(p, pre+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // matchPrefix returns the longest configured prefix that p is under, or "".

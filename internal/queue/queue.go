@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -74,6 +75,10 @@ type Manager struct {
 	f      *fetcher.Fetcher
 	log    *slog.Logger
 	tokens TokenProvider
+
+	authClass authClasses // automatic origin auth: which products need a token
+	probeOnce sync.Once
+	probe     *http.Client
 
 	wake      chan struct{}
 	revalWake chan struct{}
@@ -214,6 +219,9 @@ func (m *Manager) fetchURL(mir model.Mirror, path string) (string, error) {
 		return mir.FetchURL(path), nil
 	}
 	tok := ""
+	if mir.OriginAuth.Auto() && m.publicPath(context.Background(), mir, path) {
+		return mir.FetchURL(path), nil
+	}
 	if mir.OriginAuth.UnderPrefix(path) {
 		if m.tokens == nil {
 			return "", fetcher.NewError(false, errors.New("origin auth not initialised"))

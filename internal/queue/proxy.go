@@ -7,8 +7,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/user"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -72,34 +74,31 @@ func (m *Manager) serveProxy(client *http.Client, w http.ResponseWriter, r *http
 	// the generated server block), so the path we receive is the canonical,
 	// token-free cache path. We must not strip again.
 	canonical := r.URL.Path
-	origin, err := m.fetchURL(mir, canonical)
-	if err != nil {
-		m.log.Warn("origin-auth proxy: no token", "mirror", mir.ID)
-		http.Error(w, "origin authentication is temporarily unavailable", http.StatusServiceUnavailable)
-		return
-	}
 
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, origin, nil)
-	if err != nil {
-		http.Error(w, "bad gateway", http.StatusBadGateway)
-		return
-	}
-	req.Header.Set("User-Agent", m.cfg.proxyUA())
-	req.Header.Set("Accept-Encoding", "identity")
-	for _, h := range []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since", "Accept"} {
-		if v := r.Header.Get(h); v != "" {
-			req.Header.Set(h, v)
+	var resp *http.Response
+	if mir.OriginAuth.Auto() {
+		// In automatic mode the stripped segment may not have been a token at
+		// all: public products (e.g. /alt-common/rpm/...) carry none. nginx
+		// passes the path as the client sent it; try that without a token when
+		// the product is public or not yet known.
+		if orig, ok := originalPath(r); ok && orig != canonical {
+			resp = m.tryPublic(client, r, mir, orig)
+			if resp != nil {
+				canonical = orig
+			}
 		}
 	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		if r.Context().Err() != nil {
+	if resp == nil {
+		origin, err := m.fetchURL(mir, canonical)
+		if err != nil {
+			m.log.Warn("origin-auth proxy: no token", "mirror", mir.ID)
+			http.Error(w, "origin authentication is temporarily unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		m.log.Warn("origin-auth proxy: origin request failed", "mirror", mir.ID, "path", canonical, "err", err)
-		http.Error(w, "bad gateway", http.StatusBadGateway)
-		return
+		var ok bool
+		if resp, ok = m.proxyDo(client, w, r, mir, origin, canonical); !ok {
+			return
+		}
 	}
 	defer resp.Body.Close()
 
@@ -115,6 +114,95 @@ func (m *Manager) serveProxy(client *http.Client, w http.ResponseWriter, r *http
 			m.log.Debug("origin-auth proxy: miss not queued", "mirror", mir.ID, "path", canonical, "err", err)
 		}
 	}
+}
+
+// proxyDo sends the client's GET/HEAD to an origin URL. On failure it has
+// already answered the client and returns false.
+func (m *Manager) proxyDo(client *http.Client, w http.ResponseWriter, r *http.Request, mir model.Mirror, origin, logPath string) (*http.Response, bool) {
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, origin, nil)
+	if err != nil {
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+		return nil, false
+	}
+	req.Header.Set("User-Agent", m.cfg.proxyUA())
+	req.Header.Set("Accept-Encoding", "identity")
+	for _, h := range []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since", "Accept"} {
+		if v := r.Header.Get(h); v != "" {
+			req.Header.Set(h, v)
+		}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if r.Context().Err() == nil {
+			m.log.Warn("origin-auth proxy: origin request failed", "mirror", mir.ID, "path", logPath, "err", err)
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+		}
+		return nil, false
+	}
+	return resp, true
+}
+
+// tryPublic fetches orig (the path as the client sent it) without a token when
+// its product is public or unclassified. It returns the response to serve, or
+// nil when the token path should be used instead.
+func (m *Manager) tryPublic(client *http.Client, r *http.Request, mir model.Mirror, orig string) *http.Response {
+	a := mir.OriginAuth
+	prod := a.Product(orig)
+	key := authKey(mir.ID, prod)
+	listed := a.ListedPublic(orig)
+	if !listed {
+		if prod == "" {
+			return nil
+		}
+		if pub, known := m.authClass.get(key); known && !pub {
+			return nil
+		}
+	}
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, mir.FetchURL(orig), nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("User-Agent", m.cfg.proxyUA())
+	req.Header.Set("Accept-Encoding", "identity")
+	for _, h := range []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since", "Accept"} {
+		if v := r.Header.Get(h); v != "" {
+			req.Header.Set(h, v)
+		}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil
+	}
+	tok, known := needsToken(resp.StatusCode)
+	if known && !listed {
+		m.authClass.set(key, !tok)
+	}
+	if listed || (known && !tok) {
+		return resp
+	}
+	resp.Body.Close()
+	return nil
+}
+
+// originalPath is the request path as the client sent it, before nginx
+// stripped the token position (X-LiveMirror-Request carries $request_uri).
+func originalPath(r *http.Request) (string, bool) {
+	raw := r.Header.Get("X-LiveMirror-Request")
+	if raw == "" {
+		return "", false
+	}
+	u, err := url.ParseRequestURI(raw)
+	if err != nil || !strings.HasPrefix(u.Path, "/") {
+		return "", false
+	}
+	p := path.Clean(u.Path)
+	if strings.HasSuffix(u.Path, "/") && p != "/" {
+		p += "/"
+	}
+	if strings.Contains(p, "..") || strings.ContainsRune(p, 0) {
+		return "", false
+	}
+	return p, true
 }
 
 func (m *Manager) proxyMirror(r *http.Request) (model.Mirror, bool) {

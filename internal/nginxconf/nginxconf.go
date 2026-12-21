@@ -200,6 +200,7 @@ server {
         proxy_pass http://unix:{{.ProxySocket}};
         proxy_set_header Host $host;
         proxy_set_header X-LiveMirror-Mirror "{{.ID}}";
+        proxy_set_header X-LiveMirror-Request $request_uri;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Accept-Encoding "";
@@ -218,10 +219,13 @@ server {
     location / {
 {{- if .AuthAuto}}
         # Automatic origin auth: the segment at a fixed position is the client's
-        # token (any value); strip it for the cache lookup. Misses go to the
-        # daemon, which inserts our own token at the same position.
+        # token (any value); strip it for the cache lookup. Public products of
+        # the origin carry no token, so the path as sent is tried first. Misses
+        # go to the daemon, which decides per product whether to insert our own
+        # token at the same position.
+        set $lm_orig $uri;
         rewrite "{{.AuthRewrite}}" "$1$2" break;
-        try_files $uri @livemirror_auth;
+        try_files $lm_orig $uri @livemirror_auth;
 {{- else}}
         try_files $uri @livemirror_origin;
 {{- end}}

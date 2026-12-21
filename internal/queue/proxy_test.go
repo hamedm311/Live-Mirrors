@@ -100,3 +100,106 @@ func TestProxyOriginErrorPassthrough(t *testing.T) {
 		t.Fatalf("file should not be cached on a 401: %v", err)
 	}
 }
+
+// setupAuto builds an automatic-mode env whose origin, like TuxCare, guards
+// /alt-php-els/<TOKEN>/... but serves /alt-common/... openly.
+func setupAuto(t *testing.T, public []string) (*env, *[]string) {
+	var seen []string
+	e := setupWith(t, func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/alt-common/"):
+			if strings.Contains(r.URL.Path, oaToken) || !strings.HasPrefix(r.URL.Path, "/alt-common/rpm/") {
+				http.NotFound(w, r)
+				return
+			}
+			w.Write([]byte("COMMON:" + strings.TrimPrefix(r.URL.Path, "/alt-common/")))
+		case strings.HasPrefix(r.URL.Path, "/alt-php-els/"+oaToken+"/"):
+			w.Write([]byte("ELS:" + strings.TrimPrefix(r.URL.Path, "/alt-php-els/"+oaToken+"/")))
+		default:
+			http.Error(w, "Username/Password Authentication Failed.", http.StatusUnauthorized)
+		}
+	}, nil, func(m *model.Mirror) {
+		m.OriginAuth = &model.OriginAuth{TokenSegment: 2, PublicPrefixes: public, Command: []string{"/x/helper"}}
+		m.OriginAuthSecret = "CLADMIN-KEY"
+	})
+	e.q.SetTokenProvider(fakeTokens{tok: oaToken})
+	return e, &seen
+}
+
+// autoGet sends what nginx sends in automatic mode: the stripped path, plus the
+// client's original request URI in X-LiveMirror-Request.
+func autoGet(e *env, canonical, original string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, canonical, nil)
+	req.Host = "directadmin.hostbaran.com"
+	req.Header.Set("X-LiveMirror-Request", original)
+	rec := httptest.NewRecorder()
+	e.q.ProxyHandler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestProxyAutoPublicProduct(t *testing.T) {
+	e, seen := setupAuto(t, nil)
+	orig := "/alt-common/rpm/el/10/stable/x86_64/repodata/repomd.xml"
+	rec := autoGet(e, "/alt-common/el/10/stable/x86_64/repodata/repomd.xml", orig)
+	if rec.Code != 200 || rec.Body.String() != "COMMON:rpm/el/10/stable/x86_64/repodata/repomd.xml" {
+		t.Fatalf("status=%d body=%q seen=%v", rec.Code, rec.Body.String(), *seen)
+	}
+	// Cached under the path as sent, fetched without a token.
+	waitStatus(t, e.st, orig, model.JobDone)
+	if _, err := os.Stat(filepath.Join(e.root, orig)); err != nil {
+		t.Fatalf("public file not cached under its own path: %v", err)
+	}
+	for _, s := range *seen {
+		if strings.Contains(s, oaToken) {
+			t.Fatalf("public product fetched with a token: %v", *seen)
+		}
+	}
+}
+
+func TestProxyAutoProtectedAndMixed(t *testing.T) {
+	e, seen := setupAuto(t, nil)
+	// Client token "ffff" (any value) on a guarded product.
+	rec := autoGet(e, "/alt-php-els/rpm/el/9/x.rpm", "/alt-php-els/ffff/rpm/el/9/x.rpm")
+	if rec.Code != 200 || rec.Body.String() != "ELS:rpm/el/9/x.rpm" {
+		t.Fatalf("status=%d body=%q seen=%v", rec.Code, rec.Body.String(), *seen)
+	}
+	waitStatus(t, e.st, "/alt-php-els/rpm/el/9/x.rpm", model.JobDone)
+
+	// The product is now known to need a token: no token-less attempt again.
+	*seen = nil
+	rec = autoGet(e, "/alt-php-els/rpm/el/9/y.rpm", "/alt-php-els/abc/rpm/el/9/y.rpm")
+	if rec.Code != 200 {
+		t.Fatalf("second: status=%d seen=%v", rec.Code, *seen)
+	}
+	if len(*seen) == 0 || !strings.Contains((*seen)[0], oaToken) {
+		t.Fatalf("known guarded product should go straight to the token path: %v", *seen)
+	}
+
+	// A public product on the same mirror still works.
+	rec = autoGet(e, "/alt-common/x.rpm", "/alt-common/rpm/x.rpm")
+	if rec.Code != 200 || rec.Body.String() != "COMMON:rpm/x.rpm" {
+		t.Fatalf("common: status=%d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestProxyAutoListedPublic(t *testing.T) {
+	e, _ := setupAuto(t, []string{"/alt-common"})
+	rec := autoGet(e, "/alt-common/x.rpm", "/alt-common/rpm/x.rpm")
+	if rec.Code != 200 || rec.Body.String() != "COMMON:rpm/x.rpm" {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	// A missing file on a listed public product is a plain 404, no token retry.
+	rec = autoGet(e, "/alt-common/nothing", "/alt-common/zzz/nothing")
+	if rec.Code != 404 {
+		t.Fatalf("status=%d, want 404", rec.Code)
+	}
+}
+
+func TestProxyAutoBadOriginalHeader(t *testing.T) {
+	e, _ := setupAuto(t, nil)
+	rec := autoGet(e, "/alt-php-els/rpm/el/9/x.rpm", "/alt-php-els/../../etc/passwd")
+	if rec.Code != 200 || rec.Body.String() != "ELS:rpm/el/9/x.rpm" {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+}
