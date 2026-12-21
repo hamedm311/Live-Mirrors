@@ -237,6 +237,26 @@ func (a *OriginAuth) Canonical(reqPath string) (string, bool) {
 	return pre + "/" + after, true
 }
 
+// TokenOf returns the segment of a client request path that sits at the token
+// position ("" when the path is too shallow or outside all prefixes). It may be
+// a real token, or an ordinary path segment when the client sent its token
+// another way (HTTP Basic auth) and the path carries none.
+func (a *OriginAuth) TokenOf(reqPath string) string {
+	if a.Auto() {
+		segs := splitPath(reqPath)
+		if len(segs) < a.seg() {
+			return ""
+		}
+		return segs[a.seg()-1]
+	}
+	pre := a.matchPrefix(reqPath)
+	if pre == "" {
+		return ""
+	}
+	seg, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(reqPath, pre), "/"), "/")
+	return seg
+}
+
 // OriginURL builds the absolute origin URL for a canonical path, inserting the
 // current token at the matching prefix (prefix mode) or at TokenSegment
 // (automatic mode). A path that carries no token is fetched unchanged.

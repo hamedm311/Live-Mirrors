@@ -115,6 +115,8 @@ func setupAuto(t *testing.T, public []string) (*env, *[]string) {
 				return
 			}
 			w.Write([]byte("COMMON:" + strings.TrimPrefix(r.URL.Path, "/alt-common/")))
+		case strings.HasPrefix(r.URL.Path, "/alt-php-els/"+oaToken+"/") && !strings.HasPrefix(r.URL.Path, "/alt-php-els/"+oaToken+"/rpm/"):
+			http.NotFound(w, r)
 		case strings.HasPrefix(r.URL.Path, "/alt-php-els/"+oaToken+"/"):
 			w.Write([]byte("ELS:" + strings.TrimPrefix(r.URL.Path, "/alt-php-els/"+oaToken+"/")))
 		default:
@@ -220,4 +222,39 @@ func TestMissRecordsClientIP(t *testing.T) {
 	if cleanIP("1.2.3.4<script>") != "" || cleanIP("::ffff:1.2.3.4") != "1.2.3.4" {
 		t.Fatal("cleanIP")
 	}
+}
+
+// A client that sends its token as HTTP Basic credentials requests a
+// token-free path; nginx strips a real segment ("rpm"), and the proxy must
+// fall back to the path as sent.
+func TestProxyAutoTokenFreePath(t *testing.T) {
+	e, seen := setupAuto(t, nil)
+	rec := autoGet(e, "/alt-php-els/el/10/x.rpm", "/alt-php-els/rpm/el/10/x.rpm")
+	if rec.Code != 200 || rec.Body.String() != "ELS:rpm/el/10/x.rpm" {
+		t.Fatalf("status=%d body=%q seen=%v", rec.Code, rec.Body.String(), *seen)
+	}
+	waitStatus(t, e.st, "/alt-php-els/rpm/el/10/x.rpm", model.JobDone)
+	if _, err := os.Stat(filepath.Join(e.root, "alt-php-els/rpm/el/10/x.rpm")); err != nil {
+		t.Fatalf("not cached under the token-free path: %v", err)
+	}
+
+	// A JWT-shaped segment is a path token: only the stripped path is asked.
+	*seen = nil
+	rec = autoGet(e, "/alt-php-els/rpm/el/10/y.rpm", "/alt-php-els/"+oaToken+"x/rpm/el/10/y.rpm")
+	if rec.Code != 200 || len(*seen) != 1 {
+		t.Fatalf("status=%d seen=%v", rec.Code, *seen)
+	}
+}
+
+func TestProxyPrefixTokenFreePath(t *testing.T) {
+	e, seen := setupAuth(t, fakeTokens{tok: oaToken})
+	req := httptest.NewRequest(http.MethodGet, "/alt-php-els/el/10/x.rpm", nil)
+	req.Host = "directadmin.hostbaran.com"
+	req.Header.Set("X-LiveMirror-Request", "/alt-php-els/rpm/el/10/x.rpm")
+	rec := httptest.NewRecorder()
+	e.q.ProxyHandler().ServeHTTP(rec, req)
+	if rec.Code != 200 || rec.Body.String() != "PAYLOAD:rpm/el/10/x.rpm" {
+		t.Fatalf("status=%d body=%q seen=%v", rec.Code, rec.Body.String(), *seen)
+	}
+	waitStatus(t, e.st, "/alt-php-els/rpm/el/10/x.rpm", model.JobDone)
 }

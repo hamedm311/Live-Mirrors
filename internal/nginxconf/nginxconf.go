@@ -187,8 +187,11 @@ server {
     # token and fetches from the origin.
 {{- range .OriginAuth.TokenPrefixes}}
     location ^~ {{.}}/ {
+        # The path as sent is tried too: clients that pass their token as
+        # HTTP Basic credentials send a token-free path.
+        set $lm_orig $uri;
         rewrite "^{{.}}/[^/]+(/.*)?$" "{{.}}$1" break;
-        try_files $uri @livemirror_auth;
+        try_files $lm_orig $uri @livemirror_auth;
         add_header X-LiveMirror-Cache HIT always;
 
         access_log "{{$.AccessLog}}" livemirror_main;

@@ -74,6 +74,12 @@ func (m *Manager) serveProxy(client *http.Client, w http.ResponseWriter, r *http
 	// the generated server block), so the path we receive is the canonical,
 	// token-free cache path. We must not strip again.
 	canonical := r.URL.Path
+	// The path as the client sent it; trusted only when it really is the
+	// unstripped form of what nginx passed on.
+	orig, hasOrig := originalPath(r)
+	if c, ok := mir.OriginAuth.Canonical(orig); !hasOrig || !ok || c != canonical {
+		orig, hasOrig = canonical, false
+	}
 
 	var resp *http.Response
 	if mir.OriginAuth.Auto() {
@@ -81,7 +87,7 @@ func (m *Manager) serveProxy(client *http.Client, w http.ResponseWriter, r *http
 		// all: public products (e.g. /alt-common/rpm/...) carry none. nginx
 		// passes the path as the client sent it; try that without a token when
 		// the product is public or not yet known.
-		if orig, ok := originalPath(r); ok && orig != canonical {
+		if hasOrig {
 			resp = m.tryPublic(client, r, mir, orig)
 			if resp != nil {
 				canonical = orig
@@ -89,15 +95,34 @@ func (m *Manager) serveProxy(client *http.Client, w http.ResponseWriter, r *http
 		}
 	}
 	if resp == nil {
-		origin, err := m.fetchURL(mir, canonical)
-		if err != nil {
-			m.log.Warn("origin-auth proxy: no token", "mirror", mir.ID)
-			http.Error(w, "origin authentication is temporarily unavailable", http.StatusServiceUnavailable)
-			return
+		// Clients send their token either in the path (/product/<TOKEN>/rpm/..)
+		// or as HTTP Basic credentials with a token-free path
+		// (/product/rpm/..). In the second form nginx stripped a real segment,
+		// so unless the stripped segment has the shape of a token, the path as
+		// sent is tried first and the stripped one only if the origin has no
+		// such file. Either way the cache path is the token-free one.
+		cands := []string{canonical}
+		if hasOrig {
+			if seg := mir.OriginAuth.TokenOf(orig); seg != "" && !model.ValidToken(seg) {
+				cands = []string{orig, canonical}
+			}
 		}
-		var ok bool
-		if resp, ok = m.proxyDo(client, w, r, mir, origin, canonical); !ok {
-			return
+		for i, c := range cands {
+			origin, err := m.fetchURL(mir, c)
+			if err != nil {
+				m.log.Warn("origin-auth proxy: no token", "mirror", mir.ID)
+				http.Error(w, "origin authentication is temporarily unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			var ok bool
+			if resp, ok = m.proxyDo(client, w, r, mir, origin, c); !ok {
+				return
+			}
+			canonical = c
+			if resp.StatusCode != http.StatusNotFound || i == len(cands)-1 {
+				break
+			}
+			resp.Body.Close()
 		}
 	}
 	defer resp.Body.Close()
