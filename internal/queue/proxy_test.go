@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"livemirror/internal/model"
 	"livemirror/internal/store"
@@ -37,6 +38,7 @@ func setupAuth(t *testing.T, tokens TokenProvider) (*env, *[]string) {
 		w.Write([]byte("PAYLOAD:" + strings.TrimPrefix(r.URL.Path, want)))
 	}, nil, func(m *model.Mirror) {
 		m.OriginAuth = &model.OriginAuth{TokenPrefixes: []string{"/alt-php-els"}, Command: []string{"/x/helper"}}
+		m.RevalidateAfter = model.Duration(time.Hour)
 		m.OriginAuthSecret = "CLADMIN-KEY"
 	})
 	e.q.SetTokenProvider(tokens)
@@ -297,5 +299,27 @@ func TestPurgeMirror(t *testing.T) {
 	}
 	if _, err := e.q.PurgeMirror(ctx, "nope"); err == nil {
 		t.Fatal("unknown mirror should fail")
+	}
+}
+
+// Revalidation of a token mirror must ask the origin with our token.
+func TestRevalidateUsesToken(t *testing.T) {
+	e, seen := setupAuth(t, fakeTokens{tok: oaToken})
+	p := "/alt-php-els/rpm/el/10/x.rpm"
+	if _, err := e.q.Enqueue(t.Context(), "da", p, EnqueueOptions{Reason: ReasonMiss}); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, e.st, p, model.JobDone)
+	*seen = nil
+	f, err := e.st.GetFile(t.Context(), "da", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.q.checkFile(t.Context(), f)
+	if len(*seen) == 0 || !strings.Contains((*seen)[0], oaToken) {
+		t.Fatalf("revalidation went to %v", *seen)
+	}
+	if f, _ = e.st.GetFile(t.Context(), "da", p); f.CheckError != "" {
+		t.Fatalf("check error: %q", f.CheckError)
 	}
 }

@@ -90,7 +90,12 @@ func (m *Manager) checkFile(ctx context.Context, f store.FileRecord) {
 	if f.LastModified != nil {
 		k.LastModified = *f.LastModified
 	}
-	res, err := m.f.Check(ctx, mir.FetchURL(f.Path), k)
+	url, err := m.fetchURL(mir, f.Path) // inserts the origin-auth token when needed
+	if err != nil {
+		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, now.Add(min(pol.Revalidate, 30*time.Minute)), err.Error())
+		return
+	}
+	res, err := m.f.Check(ctx, url, k)
 	if ctx.Err() != nil {
 		return
 	}
