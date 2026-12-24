@@ -159,6 +159,10 @@ fi
 log "reloading nginx"
 systemctl reload nginx
 
+# Only root can read the nginx logs: load earlier requests into the request
+# log once (later runs do nothing). Never worth failing an update for.
+timeout 300 nice /usr/local/bin/livemirror requests import || warn "earlier requests were not imported: sudo livemirror requests import"
+
 # First install: create the panel admin with a random password.
 CRED_FILE=/root/livemirror-panel-credentials.txt
 PANEL_PW=""

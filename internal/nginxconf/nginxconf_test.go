@@ -43,7 +43,7 @@ func TestRender(t *testing.T) {
 		"proxy_pass $lm_origin$request_uri;",
 		`proxy_ssl_name "files.directadmin.com";`,
 		"syslog:server=unix:/run/livemirror/notify.sock",
-		"if=$livemirror_notify",
+		"nohostname livemirror_notify;",
 		"location ^~ /.lm-tmp/",
 	} {
 		if !strings.Contains(s, want) {

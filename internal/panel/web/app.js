@@ -53,6 +53,7 @@ const ICONS = {
   server: 'M4 3h16a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM4 13h16a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1zM7 7h.01M7 17h.01',
   download: 'M12 3v12M7 10l5 5 5-5M5 21h14',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  list: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
   activity: 'M22 12h-4l-3 9L9 3l-3 9H2',
   shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z',
   sliders: 'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6',
@@ -399,6 +400,7 @@ const NAV = [
   { path: '/', label: 'داشبورد', icon: 'grid' },
   { path: '/mirrors', label: 'میرورها', icon: 'server' },
   { path: '/jobs', label: 'صف دانلود', icon: 'download', badge: ['nav-failed', 'دانلودهای ناموفق'] },
+  { path: '/requests', label: 'لاگ درخواست‌ها', icon: 'list' },
   { path: '/files', label: 'فایل‌ها', icon: 'folder' },
   { path: '/alerts', label: 'هشدارها', icon: 'bell', badge: ['nav-alerts', 'هشدارهای فعال'] },
   { sep: true },
@@ -414,6 +416,7 @@ const ROUTES = [
   [/^\/mirrors\/([^/]+)\/stats$/, () => pageMirrorStats, '/mirrors'],
   [/^\/mirrors\/([^/]+)$/, () => pageMirrorEdit, '/mirrors'],
   [/^\/jobs$/, () => pageJobs, '/jobs'],
+  [/^\/requests$/, () => pageRequests, '/requests'],
   [/^\/files$/, () => pageFiles, '/files'],
   [/^\/alerts$/, () => pageAlerts, '/alerts'],
   [/^\/events$/, () => pageEvents, '/events'],
@@ -1631,7 +1634,7 @@ async function pageJobs(ctx) {
           ? h('div', null, progressBar(j.bytes_done, j.bytes_total), h('span', { class: 'faint small' }, fmtBytes(j.bytes_done)))
           : (j.bytes_total > 0 ? fmtBytes(j.bytes_total) : '—')),
         h('td', { class: 'num' }, fmtNum(j.miss_count)),
-        h('td', { class: 'ip' }, j.client_ip || '—'),
+        h('td', { class: 'ip' }, j.client_ip ? h('a', { href: '#/requests' + qs({ ip: j.client_ip }), title: 'همهٔ درخواست‌های این آی‌پی' }, j.client_ip) : '—'),
         h('td', null, timeEl(j.updated_at)),
         h('td', { class: 'actions' },
           canCancel && btn('', { icon: 'x', size: 'sm', kind: 'ghost', title: 'لغو', onclick: (e) => busy(e.currentTarget, async () => {
@@ -1659,6 +1662,140 @@ async function pageJobs(ctx) {
   };
   await refresh();
   const timer = setInterval(() => { if (auto.checked && !document.hidden) refresh(); }, 4000);
+  ctx.onDispose(() => clearInterval(timer));
+}
+
+// ================================================================ request log
+
+const REQ_PAGE = 100;
+const REQ_KEEP = 1000; // rows kept on screen while live; older ones can be loaded again
+
+async function pageRequests(ctx) {
+  ctx.title('لاگ درخواست‌ها');
+  await loadMirrors();
+  const st = {};
+  for (const k of ['ip', 'mirror', 'source', 'q']) st[k] = ctx.query.get(k) || '';
+  const filter = () => ({ ip: st.ip, mirror: st.mirror, source: st.source, q: st.q });
+  let cursor = 0; // newest id seen, for live updates
+  let oldest = null; // id of the last row, for older pages
+  let sum = null;
+  let seq = 0;
+  let busyLive = false;
+
+  const ip = h('input', { class: 'input sm ltr', type: 'search', placeholder: 'آی‌پی کاربر…', value: st.ip, 'aria-label': 'آی‌پی کاربر',
+    spellcheck: 'false', oninput: debounce(() => { st.ip = ip.value.trim(); reload(); }, 350) });
+  const setIP = (v) => { ip.value = st.ip = v; reload(); };
+  const source = h('select', { class: 'input sm', 'aria-label': 'پاسخ از', onchange: () => { st.source = source.value; reload(); } },
+    [['', 'لوکال و مبدأ'], ['hit', 'فقط لوکال'], ['miss', 'فقط مبدأ']].map(([v, l]) => h('option', { value: v, selected: st.source === v }, l)));
+  const search = h('input', { class: 'input sm search ltr', type: 'search', placeholder: 'جستجوی مسیر…', value: st.q, 'aria-label': 'جستجوی مسیر',
+    oninput: debounce(() => { st.q = search.value.trim(); reload(); }, 350) });
+  const live = h('input', { type: 'checkbox', checked: true, onchange: () => { if (live.checked) poll(); } });
+  const summary = h('div', { class: 'req-summary', 'aria-live': 'off' });
+  const tbody = h('tbody');
+  const wrap = h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+    h('thead', null, h('tr', null, ['زمان', 'پاسخ از', 'آی‌پی کاربر', 'میرور', 'مسیر', 'وضعیت', 'حجم', 'مدت']
+      .map((l, i) => h('th', { scope: 'col', class: i > 5 && 'num' }, l)))), tbody));
+  const empty = h('div', { class: 'empty hidden' }, 'درخواستی با این فیلتر ثبت نشده است');
+  const olderBtn = btn('درخواست‌های قدیمی‌تر', { size: 'sm', onclick: () => busy(olderBtn, loadOlder) });
+  const foot = h('div', { class: 'pager hidden' }, h('span', { class: 'spacer' }), olderBtn, h('span', { class: 'spacer' }));
+
+  replace(ctx.el,
+    h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'لاگ درخواست‌ها'),
+      h('p', null, 'درخواست‌های کاربران به همهٔ میرورها؛ برای دیدن درخواست‌های یک کاربر، آی‌پی او را بنویسید یا روی آن در جدول بزنید'))),
+    card(null, { flush: true, toolbar: h('div', { class: 'toolbar' }, ip,
+      mirrorSelect(st.mirror, (v) => { st.mirror = v; reload(); }, 'همهٔ میرورها'), source, search,
+      h('span', { class: 'spacer' }), h('label', { class: 'check small' }, live, 'زنده')) }, summary, wrap, empty, foot));
+
+  const row = (e) => {
+    const day = toDate(e.at).toDateString() === new Date().toDateString();
+    const tr = h('tr', null,
+      h('td', { class: 'nowrap', title: fmtDate(e.at) }, fmtTime(e.at),
+        !day && h('div', { class: 'faint small' }, toDate(e.at).toLocaleDateString(LOC, { month: 'short', day: 'numeric' }))),
+      h('td', { class: 'nowrap' }, h('span', { class: ['tag', 'fa', e.hit && 'hit'], title: e.hit ? 'HIT: از دیسک همین سرور' : 'MISS: از سرور مبدأ' }, e.hit ? 'لوکال' : 'مبدأ')),
+      h('td', { class: 'ip' }, e.ip ? h('button', { type: 'button', class: 'link', title: 'فقط درخواست‌های این آی‌پی', onclick: () => setIP(e.ip) }, e.ip) : '—'),
+      h('td', null, h('span', { class: 'chip' }, e.mirror_id)),
+      h('td', { class: 'path' }, e.method && e.method !== 'GET' && h('span', { class: 'faint' }, e.method + ' '), e.path),
+      h('td', { class: 'nowrap' }, h('span', { class: ['badge', e.status >= 500 ? 'bad' : e.status >= 400 ? 'warn' : ''] }, e.status || '—')),
+      h('td', { class: 'num' }, e.bytes > 0 ? fmtBytes(e.bytes) : '—'),
+      h('td', { class: 'num faint' }, h('span', { class: 'ltr', dir: 'ltr' }, e.duration_ms >= 1000 ? fmtNum(Math.round(e.duration_ms / 100) / 10) + ' s' : fmtNum(e.duration_ms) + ' ms')));
+    tr.dataset.id = e.id;
+    return tr;
+  };
+
+  const renderSummary = () => {
+    if (!sum) { clear(summary); return; }
+    const n = sum.hits + sum.misses;
+    replace(summary,
+      h('span', null, h('b', null, fmtNum(n)), ' درخواست'),
+      h('span', null, h('span', { class: 'tag fa hit' }, 'لوکال'), ' ', fmtNum(sum.hits), ' · ', fmtBytes(sum.hit_bytes)),
+      h('span', null, h('span', { class: 'tag fa' }, 'مبدأ'), ' ', fmtNum(sum.misses), ' · ', fmtBytes(sum.miss_bytes)),
+      n > 0 && h('span', { class: 'faint' }, 'سهم لوکال ', fmtPct(sum.hits / n)));
+  };
+  const sync = (more) => {
+    oldest = tbody.lastElementChild ? Number(tbody.lastElementChild.dataset.id) : null;
+    wrap.classList.toggle('hidden', !tbody.children.length);
+    empty.classList.toggle('hidden', !!tbody.children.length);
+    if (more !== undefined) foot.classList.toggle('hidden', !more);
+  };
+
+  async function reload() {
+    setQuery(filter());
+    const my = ++seq;
+    try {
+      const d = await GET('/requests' + qs({ ...filter(), limit: REQ_PAGE, summary: 1 }));
+      if (!ctx.alive || my !== seq) return;
+      cursor = d.cursor;
+      sum = d.summary;
+      replace(tbody, d.entries.map(row));
+      renderSummary();
+      sync(d.more);
+    } catch (e) {
+      if (!ctx.alive || my !== seq) return;
+      if (/request log is disabled/.test(e.message)) {
+        ctx.dispose();
+        replace(ctx.el, card(null, {}, h('div', { class: 'empty' }, 'لاگ درخواست‌ها در تنظیمات سرویس خاموش است (request_log.retention)')));
+        return;
+      }
+      showError(e);
+    }
+  }
+
+  async function loadOlder() {
+    if (oldest === null) return;
+    const my = seq;
+    try {
+      const d = await GET('/requests' + qs({ ...filter(), limit: REQ_PAGE, before: String(oldest) }));
+      if (!ctx.alive || my !== seq) return;
+      tbody.append(...d.entries.map(row));
+      sync(d.more);
+    } catch (e) { showError(e); }
+  }
+
+  async function poll() {
+    if (!live.checked || document.hidden || busyLive) return;
+    busyLive = true;
+    const my = seq;
+    try {
+      const d = await GET('/requests' + qs({ ...filter(), limit: 500, after: String(cursor) }));
+      if (!ctx.alive || my !== seq) return;
+      if (d.more) { await reload(); return; } // too much was missed (tab in background): start over
+      cursor = d.cursor;
+      if (!d.entries.length) return;
+      for (const e of d.entries) {
+        if (!sum) break;
+        if (e.hit) { sum.hits++; sum.hit_bytes += e.bytes; } else { sum.misses++; sum.miss_bytes += e.bytes; }
+      }
+      tbody.prepend(...d.entries.map(row));
+      let cut = false;
+      // Do not pull rows away from someone reading further down.
+      while (window.scrollY < 400 && tbody.children.length > REQ_KEEP) { tbody.lastElementChild.remove(); cut = true; }
+      renderSummary();
+      sync(cut ? true : undefined);
+    } catch { /* the connection indicator shows it; the next poll retries */ } finally { busyLive = false; }
+  }
+
+  await reload();
+  const timer = setInterval(poll, 2000);
   ctx.onDispose(() => clearInterval(timer));
 }
 

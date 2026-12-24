@@ -24,6 +24,7 @@ import (
 	"livemirror/internal/originauth"
 	"livemirror/internal/pathutil"
 	"livemirror/internal/queue"
+	"livemirror/internal/reqlog"
 	"livemirror/internal/store"
 )
 
@@ -47,6 +48,8 @@ type Deps struct {
 	OriginAuthDir string
 	// TokenStatus reports the live token state of a mirror (nil in tests).
 	TokenStatus func(mirrorID string) originauth.Status
+	// Requests is the request log (nil when disabled).
+	Requests *reqlog.Log
 }
 
 type Server struct {
@@ -85,6 +88,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/files/refresh", s.refreshFiles)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/reconcile", s.reconcile)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/purge", s.purge)
+	mux.HandleFunc("GET /api/v1/requests", s.listRequests)
 	mux.HandleFunc("GET /api/v1/disk", s.disk)
 	mux.HandleFunc("GET /api/v1/traffic", s.traffic)
 	mux.HandleFunc("GET /api/v1/mirrors/{id}/certificate", s.certificateInfo)

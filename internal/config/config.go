@@ -70,9 +70,24 @@ type Config struct {
 	OriginAuth        OriginAuthConfig `json:"origin_auth"`
 	// SELinuxHelper labels mirror roots for nginx when SELinux is enabled
 	// (deploy/livemirror-selinux, run as root through sudo).
-	SELinuxHelper []string      `json:"selinux_helper"`
-	Metrics       MetricsConfig `json:"metrics"`
-	Backup        BackupConfig  `json:"backup"`
+	SELinuxHelper []string         `json:"selinux_helper"`
+	Metrics       MetricsConfig    `json:"metrics"`
+	Backup        BackupConfig     `json:"backup"`
+	RequestLog    RequestLogConfig `json:"request_log"`
+}
+
+// RequestLogConfig keeps the log of all requests (panel: request log) in its
+// own database next to the main one, <db dir>/requests.db.
+type RequestLogConfig struct {
+	// Retention is how long requests are kept (0 disables the log).
+	Retention Duration `json:"retention"`
+	// MaxRows caps the number of requests kept (roughly 250 bytes each).
+	MaxRows int64 `json:"max_rows"`
+}
+
+// RequestLogPath is the database file of the request log.
+func (c Config) RequestLogPath() string {
+	return filepath.Join(filepath.Dir(c.DBPath), "requests.db")
 }
 
 // BackupConfig writes consistent copies of the database (VACUUM INTO) to Dir
@@ -240,6 +255,7 @@ func Default() Config {
 		Metrics:       MetricsConfig{Listen: "127.0.0.1:9686"},
 		SELinuxHelper: []string{"sudo", "-n", "/usr/local/libexec/livemirror/livemirror-selinux"},
 		Backup:        BackupConfig{Dir: "/var/lib/livemirror/db-backups", Interval: Duration{24 * time.Hour}, Keep: 7},
+		RequestLog:    RequestLogConfig{Retention: Duration{14 * 24 * time.Hour}, MaxRows: 2_000_000},
 	}
 }
 
@@ -300,6 +316,12 @@ func (c Config) Validate() error {
 	}
 	if d := c.Backup.Interval.Duration; d != 0 && d < time.Hour {
 		errs = append(errs, errors.New("backup.interval must be 0 (only on demand) or at least 1h"))
+	}
+	if d := c.RequestLog.Retention.Duration; d != 0 && d < time.Hour {
+		errs = append(errs, errors.New("request_log.retention must be 0 (no request log) or at least 1h"))
+	}
+	if c.RequestLog.MaxRows < 1000 {
+		errs = append(errs, errors.New("request_log.max_rows must be at least 1000"))
 	}
 	if c.Queue.Workers < 1 || c.Queue.Workers > 128 {
 		errs = append(errs, errors.New("queue.workers must be between 1 and 128"))

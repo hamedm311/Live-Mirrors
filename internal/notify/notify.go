@@ -15,7 +15,9 @@ import (
 	"os"
 	"os/user"
 	"strconv"
+	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 )
 
@@ -31,9 +33,33 @@ type Event struct {
 	Cache    string `json:"cache"`
 	Bytes    string `json:"bytes"`
 	IP       string `json:"ip"` // client address; absent from older nginx configs
+	Method   string `json:"method"`
+	Time     string `json:"time"` // $request_time, seconds with ms resolution
 }
 
 func (e Event) IsHit() bool { return e.Cache == "HIT" }
+
+// Delivered reports whether the client really got the file: a HIT that was
+// served from disk, or a MISS the origin answered with the file. nginx reports
+// every request, so errors must not count as traffic or be queued.
+func (e Event) Delivered() bool {
+	code := e.Status
+	if !e.IsHit() {
+		// After redirects or retries the last upstream answer counts.
+		code = e.Upstream[strings.LastIndexAny(e.Upstream, " ,:")+1:]
+	}
+	switch code {
+	case "", "200", "206", "304":
+		return true
+	}
+	return false
+}
+
+// Duration parses the time field (0 when absent).
+func (e Event) Duration() time.Duration {
+	s, _ := strconv.ParseFloat(e.Time, 64)
+	return time.Duration(max(s, 0) * float64(time.Second))
+}
 
 // BytesSent parses the bytes field (0 when absent).
 func (e Event) BytesSent() int64 {

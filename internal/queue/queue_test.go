@@ -17,6 +17,7 @@ import (
 	"livemirror/internal/fetcher"
 	"livemirror/internal/model"
 	"livemirror/internal/notify"
+	"livemirror/internal/reqlog"
 	"livemirror/internal/store"
 )
 
@@ -221,5 +222,32 @@ func TestShutdownRequeuesForResume(t *testing.T) {
 	parts, _ := filepath.Glob(filepath.Join(e.root, ".lm-tmp", "*.part"))
 	if len(parts) != 1 {
 		t.Errorf("partial file should be kept for resume: %v", parts)
+	}
+}
+
+// nginx reports every request since v3: errors belong in the request log, but
+// must not be queued or counted as traffic.
+func TestNotifyLogsEverythingQueuesOnlyDelivered(t *testing.T) {
+	e := setup(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("DATA")) })
+	var got []reqlog.Entry
+	e.q.OnRequest = func(x reqlog.Entry) { got = append(got, x) }
+	send := func(uri, cache, status, upstream string) {
+		e.q.HandleNotify(t.Context(), notify.Event{Version: 3, Server: "directadmin.hostbaran.com", URI: uri, Cache: cache,
+			Status: status, Upstream: upstream, Bytes: "5", IP: "203.0.113.7", Method: "GET", Time: "0.120"})
+	}
+	send("/missing", "MISS", "404", "404")
+	send("/down", "MISS", "502", "-")
+	send("/range", "HIT", "416", "-")
+	if n := e.q.Counters().Misses.Load() + e.q.Counters().Hits.Load(); n != 0 {
+		t.Fatalf("errors counted as traffic: %d", n)
+	}
+	if _, total, _ := e.st.ListJobs(t.Context(), store.JobFilter{}); total != 0 {
+		t.Fatalf("errors queued: %d", total)
+	}
+	send("/ok.rpm", "MISS", "200", "302 : 200")
+	waitStatus(t, e.st, "/ok.rpm", model.JobDone)
+	if len(got) != 4 || got[2].Hit != true || got[2].Status != 416 || got[3].Hit || got[3].IP != "203.0.113.7" ||
+		got[3].MirrorID != "da" || got[3].DurationMS != 120 || got[3].Bytes != 5 {
+		t.Fatalf("%+v", got)
 	}
 }

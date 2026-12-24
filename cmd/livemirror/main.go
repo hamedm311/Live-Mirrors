@@ -93,6 +93,7 @@ Operations:
   doctor                        check the whole installation (run as root)
   backup [list]                 write a database backup now / list backups
   restore [-yes] FILE           replace the database with a backup (root; restarts livemirror)
+  requests import               load earlier requests from the nginx logs once (root)
   config check                  validate the config file (-config FILE) without the daemon
 
 Other:
@@ -124,6 +125,8 @@ func main() {
 		err = cmdServe(g, args[1:])
 	case "restore":
 		err = cmdRestore(g, args[1:])
+	case "requests":
+		err = cmdRequests(g, args[1:])
 	case "version":
 		fmt.Println(version)
 	case "config":

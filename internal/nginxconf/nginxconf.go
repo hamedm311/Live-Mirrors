@@ -195,7 +195,7 @@ server {
         add_header X-LiveMirror-Cache HIT always;
 
         access_log "{{$.AccessLog}}" livemirror_main;
-        access_log syslog:server=unix:{{$.NotifySocket}},facility=local7,severity=info,tag=livemirror,nohostname livemirror_notify if=$livemirror_hit;
+        access_log syslog:server=unix:{{$.NotifySocket}},facility=local7,severity=info,tag=livemirror,nohostname livemirror_notify;
     }
 {{- end}}
 
@@ -236,7 +236,7 @@ server {
         add_header X-LiveMirror-Cache HIT always;
 
         access_log "{{.AccessLog}}" livemirror_main;
-        access_log syslog:server=unix:{{.NotifySocket}},facility=local7,severity=info,tag=livemirror,nohostname livemirror_notify if=$livemirror_hit;
+        access_log syslog:server=unix:{{.NotifySocket}},facility=local7,severity=info,tag=livemirror,nohostname livemirror_notify;
     }
 
     # MISS: stream from the origin right away and notify LiveMirror, which
@@ -298,7 +298,7 @@ server {
         add_header X-LiveMirror-Cache MISS always;
 
         access_log "{{.AccessLog}}" livemirror_main;
-        access_log syslog:server=unix:{{.NotifySocket}},facility=local7,severity=info,tag=livemirror,nohostname livemirror_notify if=$livemirror_notify;
+        access_log syslog:server=unix:{{.NotifySocket}},facility=local7,severity=info,tag=livemirror,nohostname livemirror_notify;
 {{- end}}
 `))
 

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"livemirror/internal/model"
+	"livemirror/internal/reqlog"
 )
 
 // Origin-auth mirrors can not be proxied straight from nginx, because the token
@@ -70,10 +71,20 @@ func (m *Manager) serveProxy(client *http.Client, w http.ResponseWriter, r *http
 		http.Error(w, "not an origin-auth mirror", http.StatusBadGateway)
 		return
 	}
+	start := time.Now()
+	rec := &countingWriter{ResponseWriter: w}
+	w = rec
 	// nginx has already stripped the client's token segment (see the rewrite in
 	// the generated server block), so the path we receive is the canonical,
 	// token-free cache path. We must not strip again.
 	canonical := r.URL.Path
+	logPath := canonical
+	defer func() {
+		if m.OnRequest != nil {
+			m.OnRequest(reqlog.Entry{At: time.Now(), MirrorID: mir.ID, IP: r.Header.Get("X-Real-IP"), Method: r.Method,
+				Path: logPath, Status: rec.status(), Bytes: rec.n, DurationMS: time.Since(start).Milliseconds()})
+		}
+	}()
 	// The path as the client sent it; trusted only when it really is the
 	// unstripped form of what nginx passed on.
 	orig, hasOrig := originalPath(r)
@@ -105,6 +116,7 @@ func (m *Manager) serveProxy(client *http.Client, w http.ResponseWriter, r *http
 		if hasOrig {
 			if seg := mir.OriginAuth.TokenOf(orig); seg != "" && !model.ValidToken(seg) {
 				cands = []string{orig, canonical}
+				logPath = orig
 			}
 		}
 		for i, c := range cands {
@@ -126,6 +138,9 @@ func (m *Manager) serveProxy(client *http.Client, w http.ResponseWriter, r *http
 		}
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		logPath = canonical // where it was found; a 404 is logged as sent
+	}
 
 	copyProxyHeaders(w.Header(), resp.Header)
 	w.Header().Set("X-LiveMirror-Cache", "MISS")
@@ -228,6 +243,37 @@ func originalPath(r *http.Request) (string, bool) {
 		return "", false
 	}
 	return p, true
+}
+
+// countingWriter remembers what was answered, for the request log.
+type countingWriter struct {
+	http.ResponseWriter
+	code int
+	n    int64
+}
+
+func (c *countingWriter) WriteHeader(code int) {
+	if c.code == 0 {
+		c.code = code
+	}
+	c.ResponseWriter.WriteHeader(code)
+}
+
+func (c *countingWriter) Write(b []byte) (int, error) {
+	if c.code == 0 {
+		c.code = http.StatusOK
+	}
+	n, err := c.ResponseWriter.Write(b)
+	c.n += int64(n)
+	return n, err
+}
+
+// status is 499 (as in nginx) when the client left before any answer.
+func (c *countingWriter) status() int {
+	if c.code == 0 {
+		return 499
+	}
+	return c.code
 }
 
 func (m *Manager) proxyMirror(r *http.Request) (model.Mirror, bool) {

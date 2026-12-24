@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,7 @@ import (
 	"livemirror/internal/model"
 	"livemirror/internal/notify"
 	"livemirror/internal/pathutil"
+	"livemirror/internal/reqlog"
 	"livemirror/internal/store"
 )
 
@@ -113,6 +115,9 @@ type Manager struct {
 	// OnReload, if set, runs after every mirror reload with the full list. The
 	// daemon uses it to keep the origin-auth token providers in step.
 	OnReload func([]model.Mirror)
+	// OnRequest, if set, receives every request served by a mirror. It must
+	// not block. Set it before Run.
+	OnRequest func(reqlog.Entry)
 }
 
 type Counters struct {
@@ -361,6 +366,14 @@ func (m *Manager) HandleNotify(ctx context.Context, ev notify.Event) {
 	if !ok {
 		m.counters.Ignored.Add(1)
 		m.log.Warn("notification for unknown server", "server", ev.Server, "host", ev.Host)
+		return
+	}
+	if m.OnRequest != nil {
+		status, _ := strconv.Atoi(ev.Status)
+		m.OnRequest(reqlog.Entry{At: time.Now(), MirrorID: mir.ID, IP: ev.IP, Method: ev.Method, Path: ev.URI,
+			Status: status, Hit: ev.IsHit(), Bytes: ev.BytesSent(), DurationMS: ev.Duration().Milliseconds()})
+	}
+	if !ev.Delivered() {
 		return
 	}
 	if ev.IsHit() {

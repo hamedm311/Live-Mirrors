@@ -64,6 +64,10 @@
     "interval": "24h",
     "keep": 7
   },
+  "request_log": {
+    "retention": "336h",
+    "max_rows": 2000000
+  },
   "metrics": {
     "listen": "127.0.0.1:9686",
     "token": "",

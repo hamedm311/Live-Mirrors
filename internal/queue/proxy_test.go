@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"livemirror/internal/model"
+	"livemirror/internal/reqlog"
 	"livemirror/internal/store"
 )
 
@@ -215,7 +217,13 @@ func TestMissRecordsClientIP(t *testing.T) {
 	req.Host = "directadmin.hostbaran.com"
 	req.Header.Set("X-LiveMirror-Request", "/alt-common/rpm/x.rpm")
 	req.Header.Set("X-Real-IP", "203.0.113.7")
+	var logged []reqlog.Entry
+	e.q.OnRequest = func(x reqlog.Entry) { logged = append(logged, x) }
 	e.q.ProxyHandler().ServeHTTP(httptest.NewRecorder(), req)
+	if len(logged) != 1 || logged[0].Path != "/alt-common/rpm/x.rpm" || logged[0].Status != 200 || logged[0].Hit ||
+		logged[0].IP != "203.0.113.7" || logged[0].Bytes != int64(len("COMMON:rpm/x.rpm")) {
+		t.Fatalf("logged %+v", logged)
+	}
 	waitStatus(t, e.st, "/alt-common/rpm/x.rpm", model.JobDone)
 	jobs, _, err := e.st.ListJobs(t.Context(), store.JobFilter{Search: "203.0.113.7"})
 	if err != nil || len(jobs) != 1 || jobs[0].ClientIP != "203.0.113.7" {
@@ -241,6 +249,13 @@ func TestProxyAutoTokenFreePath(t *testing.T) {
 	}
 
 	// A JWT-shaped segment is a path token: only the stripped path is asked.
+	*seen = nil
+	var logged []string
+	e.q.OnRequest = func(x reqlog.Entry) { logged = append(logged, fmt.Sprint(x.Status, " ", x.Path)) }
+	autoGet(e, "/alt-php-els/nope.rpm", "/alt-php-els/deb/nope.rpm")
+	if len(logged) != 1 || logged[0] != "404 /alt-php-els/deb/nope.rpm" {
+		t.Fatalf("a 404 is logged as sent: %v", logged)
+	}
 	*seen = nil
 	rec = autoGet(e, "/alt-php-els/rpm/el/10/y.rpm", "/alt-php-els/"+oaToken+"x/rpm/el/10/y.rpm")
 	if rec.Code != 200 || len(*seen) != 1 {

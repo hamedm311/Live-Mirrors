@@ -28,6 +28,7 @@ import (
 	"livemirror/internal/originauth"
 	"livemirror/internal/panel"
 	"livemirror/internal/queue"
+	"livemirror/internal/reqlog"
 	"livemirror/internal/store"
 )
 
@@ -106,6 +107,22 @@ func cmdServe(g globals, args []string) error {
 			tokens.Keep(ids)
 		}
 	}
+	// The request log is a convenience: a broken file must not stop the mirrors.
+	var requests *reqlog.Log
+	if cfg.RequestLog.Retention.Duration > 0 {
+		requests, err = reqlog.Open(ctx, cfg.RequestLogPath(), cfg.RequestLog.Retention.Duration, cfg.RequestLog.MaxRows, log)
+		if err != nil {
+			log.Error("request log disabled", "file", cfg.RequestLogPath(), "err", err)
+			requests = nil
+		} else {
+			q.OnRequest = requests.Add
+			// Outlives ctx: requests served during the shutdown are kept too.
+			rctx, stopLog := context.WithCancel(context.WithoutCancel(ctx))
+			flushed := make(chan struct{})
+			go func() { requests.Run(rctx); close(flushed) }()
+			defer func() { stopLog(); <-flushed; requests.Close() }()
+		}
+	}
 	if err := q.ReloadMirrors(ctx); err != nil {
 		return err
 	}
@@ -169,7 +186,7 @@ func cmdServe(g globals, args []string) error {
 	}
 
 	apiDeps := api.Deps{Store: st, Queue: q, Applier: applier, Nginx: ngx, Version: version, Log: log,
-		CertHelper: cfg.Certs.Helper, CertEmail: cfg.Certs.Email, SELinuxHelper: cfg.SELinuxHelper, Alerts: eng, Monitor: mon, Backups: bk}
+		CertHelper: cfg.Certs.Helper, CertEmail: cfg.Certs.Email, SELinuxHelper: cfg.SELinuxHelper, Alerts: eng, Monitor: mon, Backups: bk, Requests: requests}
 	if tokens != nil {
 		apiDeps.OriginAuthDir = cfg.OriginAuth.HelperDir
 		apiDeps.TokenStatus = tokens.Status
