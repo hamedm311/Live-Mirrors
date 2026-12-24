@@ -1725,7 +1725,7 @@ async function pageRequests(ctx) {
       h('td', { class: 'ip' }, e.ip ? h('button', { type: 'button', class: 'link', title: 'فقط درخواست‌های این آی‌پی', onclick: () => setIP(e.ip) }, e.ip) : '—'),
       h('td', null, h('span', { class: 'chip' }, e.mirror_id)),
       h('td', { class: 'path' }, e.method && e.method !== 'GET' && h('span', { class: 'faint' }, e.method + ' '), e.path),
-      h('td', { class: 'nowrap' }, e.status ? h('button', { type: 'button', class: ['badge', 'badge-btn', e.status >= 500 ? 'bad' : e.status >= 400 ? 'warn' : ''], title: 'فقط درخواست‌های با این وضعیت', onclick: () => setStatus(e.status) }, e.status) : '—'),
+      h('td', { class: 'nowrap' }, e.status ? h('button', { type: 'button', class: ['badge', 'badge-btn', e.status >= 400 && 'bad'], title: 'فقط درخواست‌های با این وضعیت', onclick: () => setStatus(e.status) }, e.status) : '—'),
       h('td', { class: 'num' }, e.bytes > 0 ? fmtBytes(e.bytes) : '—'),
       h('td', { class: 'num faint' }, h('span', { class: 'ltr', dir: 'ltr' }, e.duration_ms >= 1000 ? fmtNum(Math.round(e.duration_ms / 100) / 10) + ' s' : fmtNum(e.duration_ms) + ' ms')));
     tr.dataset.id = e.id;
