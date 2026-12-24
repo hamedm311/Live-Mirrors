@@ -25,6 +25,11 @@ func (s *Server) listRequests(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("unknown source %q", f.Source))
 		return
 	}
+	var err error
+	if f.StatusMin, f.StatusMax, err = reqlog.ParseStatus(q.Get("status")); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	f.Limit, _ = strconv.Atoi(q.Get("limit"))
 	for name, dst := range map[string]**int64{"before": &f.Before, "after": &f.After} {
 		if v := q.Get(name); v != "" {

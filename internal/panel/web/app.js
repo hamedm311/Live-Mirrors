@@ -1674,8 +1674,8 @@ async function pageRequests(ctx) {
   ctx.title('لاگ درخواست‌ها');
   await loadMirrors();
   const st = {};
-  for (const k of ['ip', 'mirror', 'source', 'q']) st[k] = ctx.query.get(k) || '';
-  const filter = () => ({ ip: st.ip, mirror: st.mirror, source: st.source, q: st.q });
+  for (const k of ['ip', 'mirror', 'source', 'status', 'q']) st[k] = ctx.query.get(k) || '';
+  const filter = () => ({ ip: st.ip, mirror: st.mirror, source: st.source, status: st.status, q: st.q });
   let cursor = 0; // newest id seen, for live updates
   let oldest = null; // id of the last row, for older pages
   let sum = null;
@@ -1687,6 +1687,16 @@ async function pageRequests(ctx) {
   const setIP = (v) => { ip.value = st.ip = v; reload(); };
   const source = h('select', { class: 'input sm', 'aria-label': 'پاسخ از', onchange: () => { st.source = source.value; reload(); } },
     [['', 'لوکال و مبدأ'], ['hit', 'فقط لوکال'], ['miss', 'فقط مبدأ']].map(([v, l]) => h('option', { value: v, selected: st.source === v }, l)));
+  const STATUSES = [['', 'همهٔ وضعیت‌ها'], ['ok', 'موفق (2xx و 3xx)'], ['error', 'همهٔ خطاها'], ['4xx', 'خطاهای 4xx'], ['5xx', 'خطاهای 5xx'],
+    ['200', '200'], ['206', '206'], ['304', '304'], ['401', '401'], ['403', '403'], ['404', '404'], ['499', '499 (قطع توسط کاربر)'], ['502', '502'], ['503', '503'], ['504', '504']];
+  // A code from a row or the URL that is not in the list still needs an option.
+  const showStatus = () => {
+    if (!STATUSES.some(([v]) => v === st.status)) STATUSES.push([st.status, st.status]);
+    replace(status, STATUSES.map(([v, l]) => h('option', { value: v, selected: st.status === v }, l)));
+  };
+  const status = h('select', { class: 'input sm', 'aria-label': 'وضعیت', onchange: () => { st.status = status.value; reload(); } });
+  showStatus();
+  const setStatus = (v) => { st.status = String(v); showStatus(); reload(); };
   const search = h('input', { class: 'input sm search ltr', type: 'search', placeholder: 'جستجوی مسیر…', value: st.q, 'aria-label': 'جستجوی مسیر',
     oninput: debounce(() => { st.q = search.value.trim(); reload(); }, 350) });
   const live = h('input', { type: 'checkbox', checked: true, onchange: () => { if (live.checked) poll(); } });
@@ -1703,7 +1713,7 @@ async function pageRequests(ctx) {
     h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'لاگ درخواست‌ها'),
       h('p', null, 'درخواست‌های کاربران به همهٔ میرورها؛ برای دیدن درخواست‌های یک کاربر، آی‌پی او را بنویسید یا روی آن در جدول بزنید'))),
     card(null, { flush: true, toolbar: h('div', { class: 'toolbar' }, ip,
-      mirrorSelect(st.mirror, (v) => { st.mirror = v; reload(); }, 'همهٔ میرورها'), source, search,
+      mirrorSelect(st.mirror, (v) => { st.mirror = v; reload(); }, 'همهٔ میرورها'), source, status, search,
       h('span', { class: 'spacer' }), h('label', { class: 'check small' }, live, 'زنده')) }, summary, wrap, empty, foot));
 
   const row = (e) => {
@@ -1715,7 +1725,7 @@ async function pageRequests(ctx) {
       h('td', { class: 'ip' }, e.ip ? h('button', { type: 'button', class: 'link', title: 'فقط درخواست‌های این آی‌پی', onclick: () => setIP(e.ip) }, e.ip) : '—'),
       h('td', null, h('span', { class: 'chip' }, e.mirror_id)),
       h('td', { class: 'path' }, e.method && e.method !== 'GET' && h('span', { class: 'faint' }, e.method + ' '), e.path),
-      h('td', { class: 'nowrap' }, h('span', { class: ['badge', e.status >= 500 ? 'bad' : e.status >= 400 ? 'warn' : ''] }, e.status || '—')),
+      h('td', { class: 'nowrap' }, e.status ? h('button', { type: 'button', class: ['badge', 'badge-btn', e.status >= 500 ? 'bad' : e.status >= 400 ? 'warn' : ''], title: 'فقط درخواست‌های با این وضعیت', onclick: () => setStatus(e.status) }, e.status) : '—'),
       h('td', { class: 'num' }, e.bytes > 0 ? fmtBytes(e.bytes) : '—'),
       h('td', { class: 'num faint' }, h('span', { class: 'ltr', dir: 'ltr' }, e.duration_ms >= 1000 ? fmtNum(Math.round(e.duration_ms / 100) / 10) + ' s' : fmtNum(e.duration_ms) + ' ms')));
     tr.dataset.id = e.id;

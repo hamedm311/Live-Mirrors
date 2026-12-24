@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -269,9 +270,11 @@ type Filter struct {
 	MirrorID string
 	Source   string // "", "hit" or "miss"
 	Search   string // part of the path
-	Before   *int64 // older than this id (paging)
-	After    *int64 // newer than this id (live updates)
-	Limit    int
+	// StatusMin and StatusMax bound the HTTP status, inclusive (0 = no bound).
+	StatusMin, StatusMax int
+	Before               *int64 // older than this id (paging)
+	After                *int64 // newer than this id (live updates)
+	Limit                int
 }
 
 func (f Filter) where() (string, []any) {
@@ -296,6 +299,12 @@ func (f Filter) where() (string, []any) {
 	case "miss":
 		add("hit = 0")
 	}
+	if f.StatusMin > 0 {
+		add("status >= ?", f.StatusMin)
+	}
+	if f.StatusMax > 0 {
+		add("status <= ?", f.StatusMax)
+	}
 	if f.Search != "" {
 		add("instr(path, ?) > 0", f.Search)
 	}
@@ -303,6 +312,29 @@ func (f Filter) where() (string, []any) {
 		return "1", nil
 	}
 	return strings.Join(w, " AND "), args
+}
+
+// ParseStatus reads a status filter: a code ("404"), a class ("4xx"), "ok"
+// (below 400) or "error" (400 and above). "" means any status.
+func ParseStatus(s string) (lo, hi int, err error) {
+	switch s {
+	case "":
+		return 0, 0, nil
+	case "ok":
+		return 100, 399, nil
+	case "error":
+		return 400, 599, nil
+	}
+	if len(s) == 3 && s[0] >= '1' && s[0] <= '5' {
+		if s[1:] == "xx" {
+			lo = int(s[0]-'0') * 100
+			return lo, lo + 99, nil
+		}
+		if n, err := strconv.Atoi(s); err == nil {
+			return n, n, nil
+		}
+	}
+	return 0, 0, fmt.Errorf("unknown status %q (use 404, 4xx, ok or error)", s)
 }
 
 // Page is a list of entries, newest first.

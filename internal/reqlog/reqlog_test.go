@@ -85,6 +85,28 @@ func TestFilterPagingAndLive(t *testing.T) {
 	}
 }
 
+func TestStatusFilter(t *testing.T) {
+	l := open(t, filepath.Join(t.TempDir(), "r.db"), time.Hour, 1000)
+	for _, c := range []int{200, 206, 304, 404, 401, 502} {
+		l.Add(Entry{Path: "/x", Status: c})
+	}
+	l.Flush(t.Context())
+	for in, want := range map[string]int{"": 6, "ok": 3, "error": 3, "4xx": 2, "5xx": 1, "404": 1, "403": 0} {
+		lo, hi, err := ParseStatus(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(list(t, l, Filter{StatusMin: lo, StatusMax: hi}).Entries); n != want {
+			t.Errorf("%q: %d entries, want %d", in, n, want)
+		}
+	}
+	for _, bad := range []string{"abc", "9xx", "40", "4x4", "4040"} {
+		if _, _, err := ParseStatus(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
 func TestStripTokens(t *testing.T) {
 	for in, want := range map[string]string{
 		"/alt-php-els/" + jwt + "/rpm/x.rpm": "/alt-php-els/rpm/x.rpm",

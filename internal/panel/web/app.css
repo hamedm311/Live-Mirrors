@@ -172,6 +172,8 @@ code { direction: ltr; unicode-bidi: isolate; }
 .tag.fa { direction: rtl; font-family: inherit; }
 .link { background: none; border: 0; padding: 0; cursor: pointer; font: inherit; color: var(--text); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 4px; }
 .link:hover { text-decoration-color: currentColor; }
+.badge-btn { border: 0; cursor: pointer; font-family: inherit; }
+.badge-btn:hover { text-decoration: underline; text-underline-offset: 4px; }
 .req-summary { display: flex; gap: 8px 24px; flex-wrap: wrap; padding: 12px 20px; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--text-2); }
 .req-summary:empty { display: none; }
 .src { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
