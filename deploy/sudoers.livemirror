@@ -1,5 +1,7 @@
 # LiveMirror may only test and reload nginx and run its own helpers, which
 # validate every argument: Let's Encrypt certificates, SELinux labels of
 # mirror roots and, on a node, new mirror roots and updates to a release.
-Defaults:livemirror !requiretty
-livemirror ALL=(root) NOPASSWD: /usr/sbin/nginx -t, /usr/bin/systemctl reload nginx, /usr/local/libexec/livemirror/livemirror-cert *, /usr/local/libexec/livemirror/livemirror-selinux label *, /usr/local/libexec/livemirror/livemirror-root create *, /usr/local/libexec/livemirror/livemirror-node-update *
+# Kept to what sudo and sudo-rs (Ubuntu 25.10 and later) both understand:
+# sudo-rs refuses the whole file for a setting it does not know, and knows
+# wildcards only in part. A command without arguments allows any.
+livemirror ALL=(root) NOPASSWD: /usr/sbin/nginx -t, /usr/bin/systemctl reload nginx, /usr/local/libexec/livemirror/livemirror-cert, /usr/local/libexec/livemirror/livemirror-selinux, /usr/local/libexec/livemirror/livemirror-root, /usr/local/libexec/livemirror/livemirror-node-update

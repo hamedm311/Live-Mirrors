@@ -1,6 +1,7 @@
 package node_test
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -29,6 +30,20 @@ func TestRootHelpersRefuse(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 2 {
 			t.Errorf("%q was not refused: %v %s", args, err, out)
+		}
+	}
+}
+
+// sudo-rs (Ubuntu 25.10 and later) refuses the whole file for an unknown
+// setting and knows wildcards in arguments only in part.
+func TestSudoersSuitsSudoRs(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/sudoers.livemirror")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(line, "#") && (strings.ContainsAny(line, "*?[") || strings.HasPrefix(line, "Defaults")) {
+			t.Errorf("sudo-rs does not understand: %s", line)
 		}
 	}
 }

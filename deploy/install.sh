@@ -106,6 +106,10 @@ log "sudoers (nginx -t / reload / LiveMirror helpers only)"
 install -m 0440 "$HERE/sudoers.livemirror" /etc/sudoers.d/livemirror.tmp
 sed -i -e "s|/usr/sbin/nginx -t|$NGINX_BIN -t|" -e "s|/usr/bin/systemctl reload nginx|$SYSTEMCTL_BIN reload nginx|" \
     /etc/sudoers.d/livemirror.tmp
+# Only where root turned it on: sudo-rs does not know this setting.
+if grep -qsE '^[[:space:]]*Defaults[^#]*[[:space:],]requiretty' /etc/sudoers /etc/sudoers.d/*; then
+    echo 'Defaults:livemirror !requiretty' >>/etc/sudoers.d/livemirror.tmp
+fi
 if visudo -cf /etc/sudoers.d/livemirror.tmp >/dev/null; then
     mv -f /etc/sudoers.d/livemirror.tmp /etc/sudoers.d/livemirror
 else
