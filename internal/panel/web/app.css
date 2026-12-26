@@ -465,6 +465,27 @@ pre.code {
   border: 1px solid var(--border); font-family: var(--mono); font-size: 12px; line-height: 1.6; overflow: auto;
   white-space: pre; max-height: 60vh;
 }
+/* nginx configuration editor */
+.code-editor {
+  display: flex; direction: ltr; height: max(360px, calc(100vh - 400px)); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); background: var(--surface-2); overflow: hidden;
+  transition: border-color .15s var(--ease), box-shadow .15s var(--ease);
+}
+.code-editor:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.code-nums, .code-area { font-family: var(--mono); font-size: 13px; line-height: 20px; padding: 12px 0; margin: 0; }
+.code-nums {
+  flex: none; min-width: 48px; overflow: hidden; text-align: right; color: var(--text-3); user-select: none;
+  border-right: 1px solid var(--border); font-variant-numeric: tabular-nums;
+}
+.code-nums > div { padding: 0 12px 0 8px; height: 20px; }
+.code-nums > div:last-child { margin-bottom: 40px; } /* room for the textarea's scrollbar */
+.code-nums > div.bad { background: var(--bad-soft); color: var(--bad); }
+.code-area {
+  flex: 1; min-width: 0; border: 0; outline: 0; resize: none; background: transparent; color: var(--text);
+  padding: 12px; white-space: pre; overflow: auto; tab-size: 4; direction: ltr; text-align: left;
+}
+.code-area:read-only { color: var(--text-2); }
+.link-btn { border: 0; background: none; padding: 0; color: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 4px; }
 pre.code.wrap { white-space: pre-wrap; word-break: break-word; }
 .toasts { position: fixed; bottom: 24px; left: 24px; z-index: 100; display: flex; flex-direction: column; gap: 8px; max-width: min(420px, calc(100vw - 48px)); }
 .toast {

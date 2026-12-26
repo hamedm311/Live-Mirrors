@@ -75,6 +75,7 @@ const ICONS = {
   table: 'M3 3h18v18H3zM3 9h18M3 15h18M9 3v18',
   scan: 'M3 7V3h4M17 3h4v4M21 17v4h-4M7 21H3v-4M7 12h10',
   external: 'M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6',
+  code: 'M16 18l6-6-6-6M8 6l-6 6 6 6',
   copy: 'M9 9h12v12H9zM5 15H3V3h12v2',
   key: 'M21 2l-2 2M15.5 7.5l3 3L22 7l-3-3M11.4 11.6a5.5 5.5 0 1 1-7.8 7.8 5.5 5.5 0 0 1 7.8-7.8zM11.4 11.6 19 4',
   clock: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 6v6l4 2',
@@ -258,6 +259,7 @@ const ERR_FA = [
   [/^the code is not valid/, 'کد معتبر نیست؛ ساعت گوشی را بررسی کنید'],
   [/^start the setup first$/, 'ابتدا راه‌اندازی را شروع کنید'],
   [/^nginx (\w+) failed, previous configuration restored$/, 'آزمون/بارگذاری nginx ناموفق بود و پیکربندی قبلی بازگردانده شد'],
+  [/^the custom nginx configuration of this mirror does not fit/, 'پیکربندی nginx سفارشی این میرور با تنظیمات جدید نمی‌خواند؛ اول آن را ویرایش کنید یا به پیکربندی خودکار برگردانید'],
   [/^certbot failed/, 'صدور گواهی با certbot ناموفق بود'],
   [/^forbidden$/, 'دسترسی از این نشانی مجاز نیست'],
 ];
@@ -414,6 +416,7 @@ const ROUTES = [
   [/^\/mirrors$/, () => pageMirrors, '/mirrors'],
   [/^\/mirrors\/new$/, () => pageMirrorEdit, '/mirrors'],
   [/^\/mirrors\/([^/]+)\/stats$/, () => pageMirrorStats, '/mirrors'],
+  [/^\/mirrors\/([^/]+)\/nginx$/, () => pageMirrorNginx, '/mirrors'],
   [/^\/mirrors\/([^/]+)$/, () => pageMirrorEdit, '/mirrors'],
   [/^\/jobs$/, () => pageJobs, '/jobs'],
   [/^\/requests$/, () => pageRequests, '/requests'],
@@ -1277,12 +1280,14 @@ async function pageMirrors(ctx) {
           h('td', null, h('span', { class: 'ltr small' }, m.origin), h('div', { class: 'faint small ltr' }, m.root)),
           h('td', null, h('div', { class: 'row' },
             m.enabled ? h('span', { class: 'badge good' }, 'فعال') : h('span', { class: 'badge' }, 'غیرفعال'),
-            m.tls_cert ? h('span', { class: 'badge info' }, 'HTTPS') : h('span', { class: 'badge plain' }, 'HTTP'))),
+            m.tls_cert ? h('span', { class: 'badge info' }, 'HTTPS') : h('span', { class: 'badge plain' }, 'HTTP'),
+            m.custom_nginx && h('a', { class: 'badge accent', href: '#/mirrors/' + encodeURIComponent(m.id) + '/nginx' }, 'nginx سفارشی'))),
           h('td', { class: 'num' }, fmtNum(st.files), h('div', { class: 'faint small' }, fmtBytes(st.files_bytes))),
           h('td', { class: 'num' }, `${fmtNum((j.queued || 0) + (j.running || 0))}`,
             j.failed ? h('div', { class: 'small' }, h('a', { href: '#/jobs?status=failed&mirror=' + encodeURIComponent(m.id) },
               `${fmtNum(j.failed)} ناموفق`)) : null),
           h('td', { class: 'actions' },
+            h('a', { href: '#/mirrors/' + encodeURIComponent(m.id) + '/nginx', class: 'btn sm ghost', title: 'پیکربندی nginx' }, icon('code')),
             h('a', { href: '#/mirrors/' + encodeURIComponent(m.id) + '/stats', class: 'btn sm ghost', title: 'آمار' }, icon('bars')),
             h('a', { href: '#/files?mirror=' + encodeURIComponent(m.id), class: 'btn sm ghost', title: 'فایل‌ها' }, icon('folder')),
             h('a', { href: '#/mirrors/' + encodeURIComponent(m.id), class: 'btn sm' }, icon('edit'), 'ویرایش')));
@@ -1433,13 +1438,6 @@ async function pageMirrorEdit(ctx) {
   h('div', { class: 'form-actions' }, saveBtn,
     h('a', { href: '#/mirrors', class: 'btn' }, 'بازگشت'),
     h('span', { class: 'spacer' }),
-    !isNew && btn('پیش‌نمایش پیکربندی nginx', { icon: 'eye', onclick: (e) => busy(e.currentTarget, async () => {
-      try {
-        const text = await GET('/mirrors/' + encodeURIComponent(id) + '/nginx');
-        dialog({ title: 'پیکربندی nginx · ' + id, wide: true, body: h('pre', { class: 'code' }, text),
-          actions: (close) => [btn('کپی', { icon: 'copy', onclick: () => copyText(text) }), btn('بستن', { onclick: () => close() })] });
-      } catch (err) { showError(err); }
-    }) }),
     !isNew && btn('حذف میرور', { icon: 'trash', kind: 'danger', onclick: async () => {
       const ok = await confirmDialog({ title: 'حذف میرور ' + id, danger: true, ok: 'حذف شود',
         body: [h('p', null, 'پیکربندی nginx این میرور حذف می‌شود و دامنه‌های آن دیگر سرویس داده نمی‌شوند.'),
@@ -1458,11 +1456,245 @@ async function pageMirrorEdit(ctx) {
       h('div', null, h('h2', null, isNew ? 'میرور جدید' : m.id),
         !isNew && h('p', null, m.domains.map(d => h('span', { class: 'chip' }, d)), ' ← ', h('span', { class: 'ltr' }, m.origin))),
       h('span', { class: 'spacer' }),
+      !isNew && h('a', { class: 'btn', href: '#/mirrors/' + encodeURIComponent(m.id) + '/nginx' }, icon('code'), 'پیکربندی nginx'),
       !isNew && h('a', { class: 'btn', href: '#/mirrors/' + encodeURIComponent(m.id) + '/stats' }, icon('bars'), 'آمار'),
       !isNew && h('a', { class: 'btn', href: '#/files?mirror=' + encodeURIComponent(m.id) }, icon('folder'), 'فایل‌ها'),
       !isNew && h('a', { class: 'btn', href: '#/jobs?mirror=' + encodeURIComponent(m.id) }, icon('download'), 'صف')),
-    h('div', { class: 'stack' }, form, !isNew && prefetchCard(m)));
+    h('div', { class: 'stack' },
+      m.custom_nginx && h('div', { class: 'alert warn' }, 'این میرور پیکربندی nginx سفارشی دارد؛ تغییر دامنه، مبدأ، گواهی و احراز هویت مبدأ خودکار وارد nginx نمی‌شود. ',
+        h('a', { href: '#/mirrors/' + encodeURIComponent(m.id) + '/nginx' }, 'پیکربندی nginx')),
+      form, !isNew && prefetchCard(m)));
   if (isNew) f.id.focus();
+}
+
+// ================================================================ nginx configuration of a mirror
+
+// What the server says about an edited configuration, in Persian.
+const NGINX_ERR_FA = [
+  [/^the block opened here is not closed/, 'بلوکی که در این خط باز شده بسته نشده است؛ یک } کم است'],
+  [/^unexpected "(.+)"$/, (m) => `نویسهٔ ${ltr(m[1])} اینجا نابجاست`],
+  [/^"(.+)" is not terminated by ";"$/, (m) => `پایان دستور ${ltr(m[1])} علامت ; ندارد`],
+  [/^the quote opened here is not closed$/, 'گیومه‌ای که در این خط باز شده بسته نشده است'],
+  [/^unexpected "(.+)" after a quoted value/, (m) => `بعد از مقدار داخل گیومه، ${ltr(m[1])} آمده؛ فاصله یا ; کم است`],
+  [/^unexpected end of file/, 'فایل ناتمام است؛ ; یا } کم است'],
+  [/^only server blocks are allowed at the top level, not "(.+)"$/, (m) => `در سطح اول فقط بلوک server مجاز است، نه ${ltr(m[1])}`],
+  [/^every server block needs listen and server_name$/, 'هر بلوک server باید listen و server_name داشته باشد'],
+  [/^the directive "(.+)" is unknown or not allowed here$/, (m) => `دستور ${ltr(m[1])} ناشناخته است یا در پیکربندی میرور مجاز نیست`],
+  [/^"(.+)" needs a value$/, (m) => `دستور ${ltr(m[1])} مقدار ندارد`],
+  [/^"(.+)" is not a domain of this mirror/, (m) => `${ltr(m[1])} جزو دامنه‌های این میرور نیست؛ اول آن را در تنظیمات میرور اضافه کنید`],
+  [/^variables are not allowed in "(.+)"$/, (m) => `در ${ltr(m[1])} نمی‌توان متغیر گذاشت`],
+  [/^"(.+)" must be inside the mirror's storage directory (.+)$/, (m) => `مسیر ${ltr(m[1])} باید داخل پوشهٔ ذخیره‌سازی میرور باشد: ${ltr(m[2])}`],
+  [/^the location must end with "\/"/, 'وقتی alias به / ختم می‌شود، location هم باید به / ختم شود'],
+  [/^"\.\." is not allowed in "(.+)"$/, (m) => `در ${ltr(m[1])} نمی‌توان از ${ltr('..')} استفاده کرد`],
+  [/^proxy_pass to this unix socket/, 'proxy_pass به این سوکت مجاز نیست'],
+  [/^access_log must be/, 'access_log فقط می‌تواند off، فایل لاگ همین میرور یا سوکت اعلان LiveMirror باشد'],
+  [/^the LiveMirror socket needs/, `سوکت LiveMirror باید با قالب ${ltr('livemirror_notify')} استفاده شود`],
+  [/^error_log must be (.+)$/, (m) => `error_log فقط می‌تواند این فایل باشد: ${ltr(m[1])}`],
+  [/^"(.+)" needs the absolute path/, (m) => `${ltr(m[1])} مسیر کامل فایل را لازم دارد`],
+  [/^"(listen .+)" needs "ssl"$/, (m) => `${ltr(m[1])} گزینهٔ ssl را لازم دارد`],
+  [/^the option "(.+)" is not allowed in "listen"/, (m) => `گزینهٔ ${ltr(m[1])} در listen مجاز نیست؛ روی سایت‌های دیگر همین پورت اثر می‌گذارد`],
+  [/^"(listen .+)" is not allowed; use one of: (.+)$/, (m) => `${ltr(m[1])} مجاز نیست؛ یکی از این‌ها: ${ltr(m[2])}`],
+];
+const NGINX_FATAL_FA = [
+  [/^the configuration is empty$/, 'پیکربندی خالی است'],
+  [/^the configuration has no server block$/, 'پیکربندی هیچ بلوک server ندارد'],
+  [/^the configuration is larger than (\d+) KiB$/, (m) => `پیکربندی بزرگ‌تر از ${m[1]} کیلوبایت است`],
+  [/^the configuration is not plain UTF-8/, 'پیکربندی متن UTF-8 نیست'],
+];
+const NGINX_WARN_FA = {
+  no_notify: 'خط access_log مربوط به سوکت اعلان LiveMirror در این پیکربندی نیست؛ فایل‌های جدید ذخیره نمی‌شوند و آمار و لاگ درخواست‌ها ثبت نمی‌شود',
+  no_try_files: 'دستور try_files در این پیکربندی نیست؛ فایل‌های ذخیره‌شده از دیسک سرویس داده نمی‌شوند',
+};
+
+const matchFA = (list, msg) => {
+  for (const [re, fa] of list) {
+    const m = re.exec(msg);
+    if (m) return typeof fa === 'function' ? fa(m) : fa;
+  }
+  return null;
+};
+
+// nginxProblem turns an API error into { text, line, output }.
+function nginxProblem(err, file) {
+  const own = /^(?:.*: )?line (\d+): (.+)$/.exec(err.message || '');
+  if (own) return { line: Number(own[1]), text: matchFA(NGINX_ERR_FA, own[2]) || own[2] };
+  if (err.detail) {
+    // "[emerg] message in /etc/nginx/livemirror/sites/id.conf:12"
+    const emerg = err.detail.split('\n').find(l => /\[(emerg|crit|alert|error)\]/.test(l) && /\sin\s\S+:\d+/.test(l));
+    const at = emerg && /\sin\s(\S+):(\d+)/.exec(emerg);
+    const mine = at && at[1] === file;
+    return { line: mine ? Number(at[2]) : 0, output: err.detail,
+      text: at && !mine ? 'خطا در فایل دیگری از nginx همین سرور است، نه در این پیکربندی' : 'nginx این پیکربندی را نپذیرفت' };
+  }
+  return { line: 0, text: matchFA(NGINX_FATAL_FA, err.message || '') || translateError(err.message) || err.message };
+}
+
+// codeEditor is a plain textarea with line numbers beside it.
+function codeEditor(value, onChange) {
+  const area = h('textarea', { class: 'code-area', wrap: 'off', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off',
+    dir: 'ltr', 'aria-label': 'پیکربندی nginx' });
+  const nums = h('div', { class: 'code-nums', 'aria-hidden': 'true' });
+  let count = 0, marked = 0;
+  const sync = () => {
+    const n = area.value.split('\n').length;
+    if (n !== count) {
+      count = n;
+      replace(nums, Array.from({ length: n }, (_, i) => h('div', { class: i + 1 === marked && 'bad' }, String(i + 1))));
+    }
+    nums.scrollTop = area.scrollTop;
+  };
+  area.addEventListener('scroll', () => { nums.scrollTop = area.scrollTop; });
+  area.addEventListener('input', () => { editor.mark(0); sync(); onChange(area.value); });
+  const editor = {
+    el: h('div', { class: 'code-editor' }, nums, area),
+    get value() { return area.value; },
+    set value(v) { area.value = v; editor.mark(0); sync(); },
+    set readOnly(v) { area.readOnly = v; },
+    mark(line) {
+      if (nums.children[marked - 1]) nums.children[marked - 1].className = '';
+      marked = line;
+      if (nums.children[line - 1]) nums.children[line - 1].className = 'bad';
+    },
+    goTo(line) {
+      const lines = area.value.split('\n');
+      if (line < 1 || line > lines.length) return;
+      const start = lines.slice(0, line - 1).join('\n').length + (line > 1 ? 1 : 0);
+      area.focus({ preventScroll: true });
+      area.setSelectionRange(start, start + lines[line - 1].length);
+      const lh = parseFloat(getComputedStyle(area).lineHeight) || 20;
+      area.scrollTop = Math.max(0, (line - 1) * lh - area.clientHeight / 3);
+      area.scrollLeft = 0;
+      nums.scrollTop = area.scrollTop;
+    },
+  };
+  editor.value = value;
+  return editor;
+}
+
+// Unsaved edits survive a visit to another page of the panel.
+const nginxDrafts = new Map();
+
+async function pageMirrorNginx(ctx) {
+  const id = ctx.params[0];
+  const base = '/mirrors/' + encodeURIComponent(id) + '/nginx';
+  ctx.title('پیکربندی nginx · ' + id);
+  let cfg = await GET(base + '/config');
+  if (!ctx.alive) return;
+  let showGenerated = false;
+
+  const text = () => nginxDrafts.get(id) ?? cfg.config;
+  const status = h('span', { class: 'row' });
+  const notices = h('div', { class: 'stack' });
+  const result = h('div', { role: 'status', 'aria-live': 'polite' });
+  const editor = codeEditor(text(), (v) => {
+    if (v === cfg.config) nginxDrafts.delete(id); else nginxDrafts.set(id, v);
+    replace(result);
+    sync();
+  });
+
+  const sync = () => {
+    const dirty = nginxDrafts.has(id);
+    replace(status,
+      cfg.custom ? h('span', { class: 'badge accent' }, 'سفارشی') : h('span', { class: 'badge' }, 'خودکار'),
+      dirty && h('span', { class: 'badge warn' }, 'ذخیره‌نشده'));
+    saveBtn.disabled = !dirty || showGenerated;
+    checkBtn.disabled = showGenerated;
+    undoBtn.classList.toggle('hidden', !dirty || showGenerated);
+    revertBtn.classList.toggle('hidden', !cfg.custom || showGenerated);
+    compareBtn.classList.toggle('hidden', !cfg.custom && !dirty);
+    compareBtn.setAttribute('aria-pressed', String(showGenerated));
+    compareBtn.lastChild.textContent = showGenerated ? 'بازگشت به متن من' : 'دیدن نسخهٔ خودکار';
+    replace(notices,
+      cfg.outdated && h('div', { class: 'alert warn' },
+        'تنظیمات این میرور یا نسخهٔ LiveMirror بعد از ویرایش شما تغییر کرده و در پیکربندی سفارشی نیامده است. با «دیدن نسخهٔ خودکار» مقایسه کنید و تغییر را دستی اضافه کنید، یا به پیکربندی خودکار برگردید.'),
+      (cfg.warnings || []).map(w => h('div', { class: 'alert warn' }, NGINX_WARN_FA[w] || w)));
+  };
+  const reset = (next) => {
+    cfg = next;
+    nginxDrafts.delete(id);
+    showGenerated = false;
+    editor.readOnly = false;
+    editor.value = cfg.config;
+    sync();
+  };
+
+  const fail = (err) => {
+    if (err.status === 401) return;
+    const p = nginxProblem(err, cfg.file);
+    replace(result, h('div', { class: 'alert bad' },
+      p.line > 0 && [h('button', { class: 'link-btn', type: 'button', onclick: () => editor.goTo(p.line) }, `خط ${p.line}`), ': '],
+      p.text,
+      p.output && h('pre', { class: 'code wrap', css: { marginTop: '8px' } }, p.output)));
+    if (p.line) { editor.mark(p.line); editor.goTo(p.line); }
+  };
+  const pass = (msg, check) => {
+    const warn = [...(check.warnings || []).map(w => NGINX_WARN_FA[w] || w), ...(check.nginx_warnings || []).map(ltr)];
+    replace(result, h('div', { class: ['alert', warn.length ? 'warn' : 'good'] }, msg,
+      warn.length > 0 && h('ul', { class: 'err-list' }, warn.map(w => h('li', null, w)))));
+  };
+
+  const checkBtn = btn('بررسی syntax', { icon: 'scan', onclick: () => busy(checkBtn, async () => {
+    replace(result);
+    editor.mark(0);
+    try { pass('پیکربندی درست است؛ هنوز ذخیره نشده', await POST(base + '/check', { nginx_config: editor.value })); }
+    catch (err) { fail(err); }
+  }).finally(sync) });
+  const saveBtn = btn('ذخیره و اعمال', { kind: 'primary', icon: 'check', onclick: () => busy(saveBtn, async () => {
+    const sent = editor.value;
+    replace(result);
+    editor.mark(0);
+    editor.readOnly = true;
+    try {
+      const res = await api('PUT', base + '/config', { nginx_config: sent });
+      reset(res.config);
+      pass(res.nginx.changed ? 'ذخیره شد و nginx با این پیکربندی بارگذاری شد' : 'ذخیره شد', res.check);
+    } catch (err) { fail(err); }
+    finally { editor.readOnly = showGenerated; }
+  }).finally(sync) });
+  const undoBtn = btn('لغو تغییرات', { onclick: async () => {
+    if (!await confirmDialog({ title: 'لغو تغییرات', ok: 'لغو شود', danger: true, body: 'تغییرات ذخیره‌نشدهٔ این صفحه پاک می‌شود' })) return;
+    replace(result);
+    reset(cfg);
+  } });
+  const compareBtn = btn('دیدن نسخهٔ خودکار', { icon: 'eye', onclick: () => {
+    showGenerated = !showGenerated;
+    editor.value = showGenerated ? cfg.generated : text();
+    editor.readOnly = showGenerated;
+    replace(result);
+    sync();
+  } });
+  const revertBtn = btn('بازگشت به پیکربندی خودکار', { kind: 'danger', icon: 'refresh', onclick: async () => {
+    if (!await confirmDialog({ title: 'بازگشت به پیکربندی خودکار', ok: 'برگردد', danger: true,
+      body: 'پیکربندی سفارشی این میرور پاک می‌شود و پیکربندی ساخته‌شده از تنظیمات میرور جای آن را می‌گیرد' })) return;
+    await busy(revertBtn, async () => {
+      try {
+        const res = await api('DELETE', base + '/config');
+        reset(res.config);
+        replace(result);
+        toast('پیکربندی خودکار اعمال شد');
+      } catch (err) { fail(err); }
+    });
+    sync();
+  } });
+
+  const leave = (e) => { if (nginxDrafts.has(id)) e.preventDefault(); };
+  window.addEventListener('beforeunload', leave);
+  ctx.onDispose(() => window.removeEventListener('beforeunload', leave));
+
+  replace(ctx.el,
+    h('div', { class: 'page-head' },
+      h('div', null, h('h2', null, 'پیکربندی nginx · ', h('span', { class: 'ltr' }, id)),
+        h('p', null, h('span', { class: 'ltr mono small' }, cfg.file))),
+      h('span', { class: 'spacer' }),
+      h('a', { class: 'btn', href: '#/mirrors/' + encodeURIComponent(id) }, icon('edit'), 'تنظیمات میرور')),
+    h('div', { class: 'stack' }, notices,
+      card('ویرایش', { actions: status },
+        h('div', { class: 'stack' }, editor.el, result,
+          h('div', { class: 'form-actions' }, saveBtn, checkBtn, undoBtn, h('span', { class: 'spacer' }), compareBtn, revertBtn),
+          h('p', { class: 'faint small', css: { margin: 0 } },
+            'هنگام ذخیره، اول ساختار فایل و بعد کل پیکربندی سرور با ', h('code', null, 'nginx -t'),
+            ' بررسی می‌شود. اگر خطایی باشد چیزی تغییر نمی‌کند. تا وقتی پیکربندی سفارشی فعال است، تغییر دامنه، مبدأ و گواهی در تنظیمات میرور خودکار وارد این فایل نمی‌شود.')))));
+  sync();
 }
 
 function certSection(m, f) {
@@ -1477,7 +1709,7 @@ function certSection(m, f) {
     await busy(issueBtn, async () => {
       try {
         const res = await POST('/mirrors/' + encodeURIComponent(m.id) + '/certificate');
-        toast('گواهی صادر و HTTPS فعال شد');
+        toast(m.custom_nginx ? 'گواهی صادر شد؛ مسیر آن را در پیکربندی nginx سفارشی وارد کنید' : 'گواهی صادر و HTTPS فعال شد');
         if (res.certificate) { f.cert.value = res.certificate.cert; f.key.value = res.certificate.key; }
         showCert(res.certificate);
       } catch (err) { showError(err, 'صدور گواهی ناموفق بود'); }

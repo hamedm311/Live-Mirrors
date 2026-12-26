@@ -186,6 +186,10 @@ var migrations = [][]string{
 	{ // 6: the client that last requested a queued file
 		`ALTER TABLE jobs ADD COLUMN client_ip TEXT NOT NULL DEFAULT ''`,
 	},
+	{ // 7: hand-edited nginx configuration of a mirror
+		`ALTER TABLE mirrors ADD COLUMN nginx_conf TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE mirrors ADD COLUMN nginx_conf_base TEXT NOT NULL DEFAULT ''`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -245,7 +249,8 @@ func ptrUnix(v int64) *time.Time {
 // ---------------------------------------------------------------- mirrors
 
 const mirrorCols = `id, domains, origin, root, enabled, max_concurrency, max_file_size, tls_cert, tls_key,
-	created_at, updated_at, revalidate_after, max_disk_bytes, max_bandwidth, rules, origin_auth, origin_auth_secret`
+	created_at, updated_at, revalidate_after, max_disk_bytes, max_bandwidth, rules, origin_auth, origin_auth_secret,
+	nginx_conf, nginx_conf_base`
 
 type scanner interface{ Scan(...any) error }
 
@@ -255,7 +260,7 @@ func scanMirror(sc scanner) (model.Mirror, error) {
 	var created, updated, revalidate int64
 	err := sc.Scan(&m.ID, &domains, &m.Origin, &m.Root, &m.Enabled, &m.MaxConcurrency, &m.MaxFileSize,
 		&m.TLSCert, &m.TLSKey, &created, &updated, &revalidate, &m.MaxDiskBytes, &m.MaxBandwidth, &rules,
-		&auth, &m.OriginAuthSecret)
+		&auth, &m.OriginAuthSecret, &m.NginxConf, &m.NginxConfBase)
 	if err != nil {
 		return m, err
 	}
@@ -274,6 +279,7 @@ func scanMirror(sc scanner) (model.Mirror, error) {
 	}
 	m.RevalidateAfter = model.Duration(time.Duration(revalidate) * time.Second)
 	m.CreatedAt, m.UpdatedAt = fromUnix(created), fromUnix(updated)
+	m.CustomNginx = m.NginxConf != ""
 	return m, nil
 }
 
@@ -317,10 +323,11 @@ func (s *Store) CreateMirror(ctx context.Context, m *model.Mirror) error {
 	m.CreatedAt, m.UpdatedAt = now, now
 	domains, _ := json.Marshal(m.Domains)
 	rules, _ := json.Marshal(m.Rules)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO mirrors (`+mirrorCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.db.ExecContext(ctx, `INSERT INTO mirrors (`+mirrorCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.ID, string(domains), m.Origin, m.Root, m.Enabled, m.MaxConcurrency, m.MaxFileSize,
 		m.TLSCert, m.TLSKey, now.Unix(), now.Unix(), int64(m.RevalidateAfter.D()/time.Second),
-		m.MaxDiskBytes, m.MaxBandwidth, string(rules), marshalAuth(m.OriginAuth), m.OriginAuthSecret)
+		m.MaxDiskBytes, m.MaxBandwidth, string(rules), marshalAuth(m.OriginAuth), m.OriginAuthSecret,
+		m.NginxConf, m.NginxConfBase)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
 		return ErrConflict
 	}
@@ -333,10 +340,12 @@ func (s *Store) UpdateMirror(ctx context.Context, m *model.Mirror) error {
 	rules, _ := json.Marshal(m.Rules)
 	res, err := s.db.ExecContext(ctx, `UPDATE mirrors SET domains=?, origin=?, root=?, enabled=?,
 		max_concurrency=?, max_file_size=?, tls_cert=?, tls_key=?, updated_at=?, revalidate_after=?,
-		max_disk_bytes=?, max_bandwidth=?, rules=?, origin_auth=?, origin_auth_secret=? WHERE id=?`,
+		max_disk_bytes=?, max_bandwidth=?, rules=?, origin_auth=?, origin_auth_secret=?,
+		nginx_conf=?, nginx_conf_base=? WHERE id=?`,
 		string(domains), m.Origin, m.Root, m.Enabled, m.MaxConcurrency, m.MaxFileSize,
 		m.TLSCert, m.TLSKey, m.UpdatedAt.Unix(), int64(m.RevalidateAfter.D()/time.Second),
-		m.MaxDiskBytes, m.MaxBandwidth, string(rules), marshalAuth(m.OriginAuth), m.OriginAuthSecret, m.ID)
+		m.MaxDiskBytes, m.MaxBandwidth, string(rules), marshalAuth(m.OriginAuth), m.OriginAuthSecret,
+		m.NginxConf, m.NginxConfBase, m.ID)
 	if err != nil {
 		return err
 	}

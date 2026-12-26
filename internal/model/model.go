@@ -58,9 +58,15 @@ type Mirror struct {
 	// OriginAuthSecret is the license key handed to the token helper. It is
 	// never serialised to the API (see HasSecret on OriginAuth instead) and is
 	// stored in its own column.
-	OriginAuthSecret string    `json:"-"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	OriginAuthSecret string `json:"-"`
+	// CustomNginx tells that NginxConf, edited by hand, replaces the generated
+	// nginx configuration. NginxConfBase is the fingerprint of the generated
+	// one at the time of the edit.
+	CustomNginx   bool      `json:"custom_nginx,omitempty"`
+	NginxConf     string    `json:"-"`
+	NginxConfBase string    `json:"-"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 // Duration is a time.Duration that is "24h"/"10m"/"0" in JSON.

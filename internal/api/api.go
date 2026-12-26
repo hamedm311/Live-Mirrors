@@ -78,6 +78,10 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/mirrors/{id}", s.deleteMirror)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/prefetch", s.prefetch)
 	mux.HandleFunc("GET /api/v1/mirrors/{id}/nginx", s.previewNginx)
+	mux.HandleFunc("GET /api/v1/mirrors/{id}/nginx/config", s.getNginxConfig)
+	mux.HandleFunc("PUT /api/v1/mirrors/{id}/nginx/config", s.setNginxConfig)
+	mux.HandleFunc("DELETE /api/v1/mirrors/{id}/nginx/config", s.deleteNginxConfig)
+	mux.HandleFunc("POST /api/v1/mirrors/{id}/nginx/check", s.checkNginxConfig)
 	mux.HandleFunc("POST /api/v1/nginx/apply", s.applyNginx)
 	mux.HandleFunc("GET /api/v1/jobs", s.listJobs)
 	mux.HandleFunc("GET /api/v1/jobs/active", s.activeJobs)
@@ -362,7 +366,7 @@ func (s *Server) patchMirror(ctx context.Context, id string, in MirrorInput) (*m
 	if in.ID != nil && *in.ID != m.ID {
 		return nil, http.StatusBadRequest, errors.New("the id of a mirror can not be changed")
 	}
-	oldRoot := m.Root
+	oldRoot, old := m.Root, m
 	in.applyTo(&m)
 	if err := m.Normalize(); err != nil {
 		return nil, http.StatusBadRequest, err
@@ -372,6 +376,9 @@ func (s *Server) patchMirror(ctx context.Context, id string, in MirrorInput) (*m
 		return nil, http.StatusInternalServerError, err
 	}
 	if err := s.checkConflicts(ctx, m, all, m.ID); err != nil {
+		return nil, http.StatusConflict, err
+	}
+	if err := s.customStillFits(old, m); err != nil {
 		return nil, http.StatusConflict, err
 	}
 	if m.Root != oldRoot {
@@ -520,7 +527,7 @@ func (s *Server) previewNginx(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, statusFor(err), err)
 		return
 	}
-	b, err := nginxconf.Render(s.Nginx, m)
+	b, err := nginxconf.Effective(s.Nginx, m)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return

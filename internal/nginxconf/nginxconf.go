@@ -124,7 +124,7 @@ type siteData struct {
 	AuthRewrite    string // nginx regex that strips the JWT token segment
 }
 
-var siteTmpl = template.Must(template.New("site").Parse(`# Managed by LiveMirror. DO NOT EDIT: this file is regenerated from the LiveMirror database.
+var siteTmpl = template.Must(template.New("site").Parse(generatedHeader + `
 # mirror: {{.ID}}
 # origin: {{.OriginBase}}
 # root:   {{.Root}}
@@ -365,7 +365,7 @@ func RenderAll(s Settings, mirrors []model.Mirror, panel model.PanelSite) (map[s
 		if !m.Enabled {
 			continue
 		}
-		b, err := Render(s, m)
+		b, err := Effective(s, m)
 		if err != nil {
 			return nil, err
 		}

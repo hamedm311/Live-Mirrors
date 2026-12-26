@@ -478,6 +478,11 @@ func redactSecrets(body []byte) string {
 		switch t := x.(type) {
 		case map[string]any:
 			for k, val := range t {
+				if s, ok := val.(string); ok && strings.ToLower(k) == "nginx_config" {
+					// Long, and its headers may hold credentials.
+					t[k] = fmt.Sprintf("(%d lines)", strings.Count(s, "\n")+1)
+					continue
+				}
 				switch strings.ToLower(k) {
 				case "password", "bot_token", "secret", "token", "new", "current":
 					if s, ok := val.(string); ok && s != "" {
