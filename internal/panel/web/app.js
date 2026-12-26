@@ -3308,7 +3308,7 @@ async function alertRules(ctx, body) {
 const NODE_STEPS = {
   connect: ['اتصال به سرور', 0],
   check: ['بررسی سیستم‌عامل و منابع', 0],
-  upload: ['فرستادن بستهٔ نصب', 1],
+  upload: ['دریافت بستهٔ نصب', 1],
   packages: ['نصب nginx و پیش‌نیازها', 1],
   install: ['نصب هستهٔ میرور', 2],
   channel: ['ساخت کانال امن بین دو سرور', 3],

@@ -105,12 +105,17 @@ func (r Releases) pack(name string) (*bundle, error) {
 	})
 }
 
-func (r Releases) download(ctx context.Context, name string) (*bundle, error) {
+// url is where the published files of the running version are.
+func (r Releases) url() string {
 	base := r.BaseURL
 	if base == "" {
 		base = "https://github.com/" + r.repo() + "/releases/download"
 	}
-	base += "/" + r.Version + "/"
+	return base + "/" + r.Version + "/"
+}
+
+func (r Releases) download(ctx context.Context, name string) (*bundle, error) {
+	base := r.url()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	get := func(file string, max int64, w io.Writer) error {

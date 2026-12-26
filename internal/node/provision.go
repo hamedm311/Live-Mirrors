@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -706,11 +707,6 @@ func (m *Manager) upload(ctx context.Context, r *remote, arch string, s *setup) 
 	fail := func(err error) error {
 		return &Error{Code: "package", Msg: "بستهٔ نصب آماده یا ارسال نشد", Detail: err.Error()}
 	}
-	b, err := m.Releases.Package(ctx, arch)
-	if err != nil {
-		return "", fail(err)
-	}
-	defer b.Close()
 	script, err := os.ReadFile(m.Releases.Dir + "/install.sh")
 	if err != nil {
 		return "", fail(err)
@@ -720,12 +716,29 @@ func (m *Manager) upload(ctx context.Context, r *remote, arch string, s *setup) 
 	if err != nil || !regexp.MustCompile(`^/var/tmp/livemirror-node\.[A-Za-z0-9]{8}$`).MatchString(dir) {
 		return "", fail(withOutput(errors.Join(err, errors.New("no temporary directory")), out))
 	}
+	if err := r.upload(ctx, dir+"/install.sh", strings.NewReader(string(script))); err != nil {
+		return dir, fail(err)
+	}
+	if err = m.fetch(ctx, r, dir, arch, s); err == nil {
+		return dir, nil
+	} else if ctx.Err() != nil {
+		return dir, ctx.Err()
+	}
+	s.log("GitHub: " + err.Error())
+	m.Log.Info("the node gets the package from this server", "github", err.Error())
+	s.progress(0, 0)
+	s.note("از GitHub گرفته نشد؛ از همین سرور فرستاده می‌شود")
+	b, err := m.Releases.Package(ctx, arch)
+	if err != nil {
+		return dir, fail(err)
+	}
+	defer b.Close()
 	file, err := os.Open(b.Path)
 	if err != nil {
 		return dir, fail(err)
 	}
 	defer file.Close()
-	s.note("%s (%s)", b.Name, units.FormatBytes(b.Size))
+	s.note("%s (%s) · از همین سرور", b.Name, units.FormatBytes(b.Size))
 	var sent int64
 	body := readerFunc(func(p []byte) (int, error) {
 		n, err := file.Read(p)
@@ -739,11 +752,51 @@ func (m *Manager) upload(ctx context.Context, r *remote, arch string, s *setup) 
 	if err := r.upload(ctx, dir+"/SHA256SUMS", strings.NewReader(b.SHA256+"  "+b.Name+"\n")); err != nil {
 		return dir, fail(err)
 	}
-	if err := r.upload(ctx, dir+"/install.sh", strings.NewReader(string(script))); err != nil {
-		return dir, fail(err)
-	}
 	return dir, nil
 }
+
+// fetchScript downloads the published package on the new server and checks it.
+// It gives up soon when GitHub is blocked or crawls there: this server can
+// send the package too. "@ DONE TOTAL" lines tell the progress.
+const fetchScript = `cd "$DIR" && umask 077 || exit 1
+command -v curl >/dev/null || { echo "curl is not installed"; exit 1; }
+get() { curl -fsSL --proto =https --proto-redir =https --connect-timeout 8 --speed-limit 30000 --speed-time 15 "$@"; }
+get --max-time 20 -o sums "${URL}SHA256SUMS" || exit 1
+awk -v n="$NAME" '$2 == n || $2 == "*" n' sums >SHA256SUMS
+[ -s SHA256SUMS ] || { echo "the release has no $NAME"; exit 1; }
+get --max-time 600 -D head -o "$NAME" "$URL$NAME" &
+pid=$!
+while kill -0 $pid 2>/dev/null; do
+  sleep 0.3
+  echo "@ $(stat -c %s "$NAME" 2>/dev/null || echo 0) $(tr -d '\r' <head 2>/dev/null | awk 'tolower($1) == "content-length:" {n = $2} END {print n + 0}')"
+done
+wait $pid || exit 1
+rm -f sums head
+sha256sum -c SHA256SUMS >/dev/null || { echo "the checksum does not match"; exit 1; }`
+
+// fetch lets the new server get the package from GitHub itself.
+func (m *Manager) fetch(ctx context.Context, r *remote, dir, arch string, s *setup) error {
+	if !releaseRe.MatchString(m.Version) {
+		return fmt.Errorf("version %s is not a published release", m.Version)
+	}
+	name := fmt.Sprintf("livemirror_%s_linux_%s.tar.gz", m.Version, arch)
+	s.note("دریافت از GitHub: %s", name)
+	var size int64
+	out, err := r.run(ctx, fmt.Sprintf("DIR=%s URL=%s NAME=%s\n%s", quote(dir), quote(m.Releases.url()), quote(name), fetchScript), nil, func(line string) {
+		var done, total int64
+		if n, _ := fmt.Sscanf(line, "@ %d %d", &done, &total); n == 2 && total >= done && total > 0 {
+			size = total
+			s.progress(done, total)
+		}
+	})
+	if err != nil {
+		return errors.New(cmp.Or(lastLines(progressRe.ReplaceAllString(out, ""), 1), err.Error()))
+	}
+	s.note("%s (%s) · از GitHub", name, units.FormatBytes(size))
+	return nil
+}
+
+var progressRe = regexp.MustCompile(`(?m)^@ .*$`)
 
 var ansiRe = regexp.MustCompile("\x1b\\[[0-9;]*m")
 
