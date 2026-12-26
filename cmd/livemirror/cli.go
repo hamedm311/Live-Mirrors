@@ -350,6 +350,16 @@ func cmdJobs(g globals, c *client.Client, args []string) error {
 		fmt.Printf("job %s cancelled\n", args[1])
 		return nil
 	}
+	if len(args) > 0 && args[0] == "rm" {
+		if len(args) != 2 {
+			return errors.New("usage: jobs rm <job-id>")
+		}
+		if err := c.Do(ctx(), http.MethodDelete, "/api/v1/jobs/"+url.PathEscape(args[1]), nil, nil, nil); err != nil {
+			return err
+		}
+		fmt.Printf("job %s removed\n", args[1])
+		return nil
+	}
 	if len(args) > 0 && args[0] == "retry" {
 		if len(args) != 2 {
 			return errors.New("usage: jobs retry <job-id>")

@@ -3,6 +3,7 @@ package queue
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -249,5 +250,37 @@ func TestNotifyLogsEverythingQueuesOnlyDelivered(t *testing.T) {
 	if len(got) != 4 || got[2].Hit != true || got[2].Status != 416 || got[3].Hit || got[3].IP != "203.0.113.7" ||
 		got[3].MirrorID != "da" || got[3].DurationMS != 120 || got[3].Bytes != 5 {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestRemoveFailedJob(t *testing.T) {
+	e := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gone.rpm" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte("DATA"))
+	})
+	ctx := t.Context()
+	for _, p := range []string{"/gone.rpm", "/ok.rpm"} {
+		if _, err := e.q.Enqueue(ctx, "da", p, EnqueueOptions{Reason: ReasonMiss}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failed := waitStatus(t, e.st, "/gone.rpm", model.JobFailed)
+	done := waitStatus(t, e.st, "/ok.rpm", model.JobDone)
+	if err := e.st.RemoveJob(ctx, done.ID); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("done job: %v", err)
+	}
+	if err := e.st.RemoveJob(ctx, failed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.RemoveJob(ctx, failed.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("second removal: %v", err)
+	}
+	// Without the failed row the path is no longer suppressed.
+	out, _, err := e.st.Enqueue(ctx, "da", "/gone.rpm", "miss", time.Now(), time.Hour, false, "")
+	if err != nil || out != store.OutcomeCreated {
+		t.Fatalf("requested again: %v %v", out, err)
 	}
 }

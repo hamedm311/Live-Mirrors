@@ -1642,6 +1642,9 @@ async function pageJobs(ctx) {
           }) }),
           j.status === 'failed' && btn('', { icon: 'refresh', size: 'sm', kind: 'ghost', title: 'تلاش دوباره', onclick: (e) => busy(e.currentTarget, async () => {
             try { await POST(`/jobs/${j.id}/retry`); toast('دوباره در صف قرار گرفت'); refresh(); } catch (err) { showError(err); }
+          }) }),
+          j.status === 'failed' && btn('', { icon: 'trash', size: 'sm', kind: 'ghost', title: 'حذف از صف', onclick: (e) => busy(e.currentTarget, async () => {
+            try { await api('DELETE', `/jobs/${j.id}`); toast('از صف حذف شد'); refresh(); } catch (err) { showError(err); }
           }) })));
     });
     replace(body, table(

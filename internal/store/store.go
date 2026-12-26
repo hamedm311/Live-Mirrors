@@ -575,6 +575,21 @@ func (s *Store) RetryJob(ctx context.Context, id int64) error {
 	return nil
 }
 
+// RemoveJob forgets a failed job. The next request for its file starts over.
+func (s *Store) RemoveJob(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id=? AND status=?`, id, model.JobFailed)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		if _, err := s.JobByID(ctx, id); err != nil {
+			return err
+		}
+		return ErrConflict
+	}
+	return nil
+}
+
 type JobFilter struct {
 	MirrorID string
 	Status   model.JobStatus

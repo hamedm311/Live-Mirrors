@@ -55,6 +55,7 @@ Queue:
   jobs [-status S] [-mirror ID] [-q TEXT] [-limit N] [-offset N]
   jobs retry <job-id>
   jobs cancel <job-id>
+  jobs rm <job-id>              remove a failed job from the list
   active                        downloads in progress
   stats
 

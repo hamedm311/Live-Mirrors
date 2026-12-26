@@ -83,6 +83,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/jobs/active", s.activeJobs)
 	mux.HandleFunc("POST /api/v1/jobs/{id}/retry", s.retryJob)
 	mux.HandleFunc("POST /api/v1/jobs/{id}/cancel", s.cancelJob)
+	mux.HandleFunc("DELETE /api/v1/jobs/{id}", s.removeJob)
 	mux.HandleFunc("GET /api/v1/files", s.listFiles)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/files/delete", s.deleteFiles)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/files/refresh", s.refreshFiles)
@@ -650,6 +651,22 @@ func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": id})
+}
+
+func (s *Server) removeJob(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid job id"))
+		return
+	}
+	if err := s.Store.RemoveJob(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			err = fmt.Errorf("%w: only failed jobs can be removed", store.ErrConflict)
+		}
+		writeErr(w, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": id})
 }
 
 // ------------------------------------------------------------------ files
