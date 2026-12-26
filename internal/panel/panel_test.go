@@ -282,3 +282,23 @@ func TestSelfSignedCertificate(t *testing.T) {
 	}
 	_ = key
 }
+
+func TestAuditHidesPasswords(t *testing.T) {
+	for _, body := range []string{
+		`{"ip":"203.0.113.5","user":"root","password":"S3cret-pw"}`,
+		`{"ip":"203.0.113.5","Password":"S3cret-pw"}`,
+		`{"nodes":[{"password":"S3cret-pw"}]}`,
+		`{"password":"S3cret-pw"`, // cut off
+		`password=S3cret-pw`,
+	} {
+		if got := redactSecrets([]byte(body)); strings.Contains(got, "S3cret") || got == "" {
+			t.Errorf("%s was logged as %s", body, got)
+		}
+	}
+	if got := redactSecrets([]byte(`{"password":13579}`)); strings.Contains(got, "13579") {
+		t.Errorf("a number was logged as %s", got)
+	}
+	if got := redactSecrets([]byte(`{"ip":"203.0.113.5","password":""}`)); !strings.Contains(got, "203.0.113.5") {
+		t.Errorf("the rest is missing: %s", got)
+	}
+}

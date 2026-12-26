@@ -87,6 +87,7 @@ const ICONS = {
   search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
   back: 'M9 6l6 6-6 6',
   swap: 'M20 8H5M9 4 5 8l4 4M4 16h15M15 12l4 4-4 4',
+  nodes: 'M9 2h6v6H9zM2 16h6v6H2zM16 16h6v6h-6zM12 8v4M5 16v-4h14v4',
   bars: 'M4 20V12M10 20V4M16 20v-9M22 20H2',
 };
 
@@ -267,6 +268,7 @@ const ERR_FA = [
   [/^the custom nginx configuration of this mirror does not fit/, 'پیکربندی nginx سفارشی این میرور با تنظیمات جدید نمی‌خواند؛ اول آن را ویرایش کنید یا به پیکربندی خودکار برگردانید'],
   [/^certbot failed/, 'صدور گواهی با certbot ناموفق بود'],
   [/^forbidden$/, 'دسترسی از این نشانی مجاز نیست'],
+  [/^this panel is open over plain HTTP/, 'پنل با HTTP باز شده است؛ برای فرستادن رمز سرور آن را با HTTPS باز کنید'],
 ];
 
 function translateError(msg) {
@@ -328,7 +330,7 @@ function toast(msg, opts = {}) {
 function showError(err, title = 'عملیات ناموفق بود') {
   if (!(err instanceof ApiError)) { console.error(err); err = new ApiError(0, String(err && err.message || err)); }
   if (err.status === 401) return;
-  const fa = translateError(err.message);
+  const fa = translateError(err.message) || (err.body && err.body.code ? bidiText(err.message) : null);
   if (err.detail && err.detail.length > 160) {
     dialog({ title, wide: true, body: [
       h('p', { class: 'alert bad' }, fa || err.message),
@@ -408,6 +410,7 @@ const NAV = [
   { path: '/mirrors', label: 'میرورها', icon: 'server' },
   { path: '/files', label: 'فایل‌ها', icon: 'folder' },
   { path: '/jobs', label: 'صف دانلود', icon: 'download', badge: ['nav-failed', 'دانلودهای ناموفق'] },
+  { path: '/nodes', label: 'Node', icon: 'nodes' },
   { label: 'پایش' },
   { path: '/requests', label: 'لاگ درخواست‌ها', icon: 'list' },
   { path: '/alerts', label: 'هشدارها', icon: 'bell', badge: ['nav-alerts', 'هشدارهای فعال'] },
@@ -428,6 +431,9 @@ const ROUTES = [
   [/^\/jobs$/, () => pageJobs, '/jobs'],
   [/^\/requests$/, () => pageRequests, '/requests'],
   [/^\/files$/, () => pageFiles, '/files'],
+  [/^\/nodes$/, () => pageNodes, '/nodes'],
+  [/^\/nodes\/new$/, () => pageNodeNew, '/nodes'],
+  [/^\/nodes\/([^/]+)$/, () => pageNode, '/nodes'],
   [/^\/alerts$/, () => pageAlerts, '/alerts'],
   [/^\/events$/, () => pageEvents, '/events'],
   [/^\/audit$/, () => pageAudit, '/audit'],
@@ -629,8 +635,17 @@ function renderShell() {
             h('div', null, h('span', { class: 'live-dot', 'aria-hidden': 'true' }), h('span', { id: 'live-text' }, 'متصل'),
               h('span', { class: 'ltr' }, 'v' + (state.me.version || '').replace(/^v/, '')))),
           btn('', { icon: 'logout', kind: 'ghost', size: 'sm', title: 'خروج', onclick: logout })))),
-    h('div', { class: 'main', id: 'scroller' }, h('main', { class: 'content', id: 'page', tabindex: '-1' })));
+    h('div', { class: 'main', id: 'scroller' }, managedBar(), h('main', { class: 'content', id: 'page', tabindex: '-1' })));
   replace(app, shell);
+}
+
+function primaryName(m) { try { return new URL(m.panel_url).hostname; } catch { return m.primary || m.primary_ip; } }
+
+// managedBar tells on every page of a node where its settings come from.
+function managedBar() {
+  const m = state.me.node;
+  return m && h('div', { class: 'managed-bar' }, icon('nodes'), h('span', null, 'این سرور یک Node است و میرورها و گواهی‌هایش از ', h('span', { class: 'ltr mono' }, primaryName(m)), ' می‌آید'),
+    h('a', { href: '#/nodes' }, 'جزئیات'));
 }
 
 function scroller() { return document.getElementById('scroller') || document.documentElement; }
@@ -650,7 +665,10 @@ function openPalette() {
         { label: m.id, icon: 'code', path: p + '/nginx', note: 'پیکربندی nginx', keys });
     }
   };
-  items.push({ label: 'میرور جدید', icon: 'plus', path: '/mirrors/new', note: 'ساخت' });
+  if (!state.me.node) {
+    items.push({ label: 'میرور جدید', icon: 'plus', path: '/mirrors/new', note: 'ساخت' },
+      { label: 'Node جدید', icon: 'plus', path: '/nodes/new', note: 'نصب روی سرور دیگر', keys: 'server نود' });
+  }
   let shown = [], at = 0;
   const list = h('ul', { role: 'listbox', id: 'pal-list', 'aria-label': 'نتیجه‌ها' });
   const input = h('input', { type: 'text', placeholder: 'نام صفحه، میرور یا دامنه', 'aria-label': 'رفتن به', role: 'combobox',
@@ -1624,7 +1642,7 @@ async function pageMirrors(ctx) {
   replace(ctx.el,
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'میرورها'), note),
       h('span', { class: 'spacer' }), search, applyBtn,
-      h('a', { href: '#/mirrors/new', class: 'btn primary' }, icon('plus'), 'میرور جدید')),
+      !state.me.node && h('a', { href: '#/mirrors/new', class: 'btn primary' }, icon('plus'), 'میرور جدید')),
     tiles);
 
   let list = [], traffic = [];
@@ -1661,7 +1679,7 @@ async function pageMirrors(ctx) {
     search.classList.toggle('hidden', list.length < 7);
     replace(note, list.length ? `${fmtNum(list.length)} میرور، ${fmtNum(list.filter(m => m.enabled).length)} فعال` : 'هر میرور یک یا چند دامنه را به یک مبدأ وصل می‌کند');
     replace(tiles, shown.map(tile),
-      !w && h('a', { class: 'mt-new', href: '#/mirrors/new' }, icon('plus'), list.length ? 'میرور جدید' : 'اولین میرور را بسازید'),
+      !w && !state.me.node && h('a', { class: 'mt-new', href: '#/mirrors/new' }, icon('plus'), list.length ? 'میرور جدید' : 'اولین میرور را بسازید'),
       w && !shown.length && h('div', { class: 'empty' }, 'میروری با این مشخصات پیدا نشد'));
   };
   [list, traffic] = await Promise.all([loadMirrors(), GET('/traffic?days=14').catch(() => [])]);
@@ -1830,6 +1848,10 @@ async function pageMirrorEdit(ctx) {
         h('a', { href: '#/mirrors/' + encodeURIComponent(m.id) + '/nginx' }, 'پیکربندی nginx')),
       form, !isNew && h('div', null, originAuthCard(m), prefetchCard(m))));
   if (isNew) f.id.focus();
+  if (state.me.node) { // read-only: the primary server decides
+    form.querySelectorAll('input, select, textarea, button').forEach(el => { el.disabled = true; });
+    form.querySelector('.savebar').classList.add('hidden');
+  }
 }
 
 // ================================================================ nginx configuration of a mirror
@@ -2111,7 +2133,7 @@ function originAuthCard(m) {
       placeholder: (cfg.helper_dir || '/opt/livemirror/token-helpers') + '/cln-token.sh', spellcheck: 'false' });
     // The key is write-only: show whether one is stored, let the admin replace it.
     const key = h('input', { class: 'input ltr', type: 'password', autocomplete: 'off', spellcheck: 'false',
-      placeholder: cfg.has_secret ? '••••••• (تنظیم‌شده؛ برای تغییر مقدار جدید وارد کنید)' : 'کلید لایسنس (license.key)' });
+      placeholder: cfg.from_primary ? 'توکن را سرور اصلی می‌فرستد؛ کلید لایسنس فقط آنجاست' : cfg.has_secret ? '••••••• (تنظیم‌شده؛ برای تغییر مقدار جدید وارد کنید)' : 'کلید لایسنس (license.key)' });
     const fields = h('div', { class: 'stack', css: { marginTop: '12px' } },
       field('پیشوندهای مسیر توکن (اختیاری، هر کدام یک خط)', prefix,
         'خالی بگذارید تا قطعهٔ «جایگاه توکن» (هر مقداری باشد) خودکار توکن حساب شود — برای مبدأهایی مثل TuxCare که مسیرشان ⁧/<محصول>/<توکن>/…⁩ است'),
@@ -2705,6 +2727,7 @@ const ALERT_STATUS = { firing: ['فعال', 'bad running'], resolved: ['برطر
 const RULE_FA = {
   disk_low: 'کمبود فضای دیسک', job_failures: 'خطای پی‌درپی دانلودها', origin_down: 'قطع دسترسی به مبدأ',
   queue_backlog: 'انباشت صف دانلود', cert_expiry: 'نزدیک شدن انقضای گواهی SSL', nginx_failed: 'خطای اعمال پیکربندی nginx',
+  node_down: 'قطع ارتباط با Node', node_problem: 'مشکل در یک Node', node_added: 'اضافه شدن Node',
   daemon_start: 'راه‌اندازی سرویس', backup_failed: 'شکست پشتیبان‌گیری از دیتابیس', test: 'پیام آزمایشی',
 };
 const CH_TYPE = { telegram: 'تلگرام', email: 'ایمیل', webhook: 'وب‌هوک' };
@@ -2784,7 +2807,7 @@ function alertItem(a) {
     a.message && h('div', { class: 'msg' }, bidiText(a.message)),
     h('div', { class: 'meta' },
       h('span', null, RULE_FA[a.rule] || a.rule),
-      a.subject && h('span', { class: 'chip' }, a.subject),
+      a.subject && !a.rule.startsWith('node_') && h('span', { class: 'chip' }, a.subject),
       h('span', null, 'از ', timeEl(a.started_at)),
       h('span', null, a.notifications ? `${fmtNum(a.notifications)} اعلان ارسال شد` : 'هنوز اعلانی ارسال نشده'),
       a.last_notified_at && h('span', null, 'آخرین اعلان ', timeEl(a.last_notified_at)))));
@@ -2960,7 +2983,7 @@ async function alertHistory(ctx, body) {
         r.alerts.map(a => h('tr', null,
           h('td', null, alertStatusBadge(a)),
           h('td', null, sevBadge(a.severity)),
-          h('td', null, h('b', null, bidiText(a.title)), a.subject && [' ', h('span', { class: 'chip' }, a.subject)],
+          h('td', null, h('b', null, bidiText(a.title)), a.subject && !a.rule.startsWith('node_') && [' ', h('span', { class: 'chip' }, a.subject)],
             a.message && h('div', { class: 'msg small muted' }, bidiText(a.message))),
           h('td', null, timeEl(a.started_at)),
           h('td', { class: 'nowrap' }, a.status === 'event' ? '—'
@@ -3264,12 +3287,748 @@ async function alertRules(ctx, body) {
         field('تعداد کار در صف', p.backlogCount), field('یا انتظار بیش از', p.backlogAge)),
       block('cert_expiry', 'تا انقضای گواهی HTTPS یک میرور کمتر از این تعداد روز مانده باشد',
         field('روز مانده به انقضا', p.certDays)),
+      block('node_down', 'یک Node چند بار پشت سر هم پاسخ ندهد. کاربرانی که به آن می‌رسند شاید سرویس نگیرند.'),
+      block('node_problem', 'پیکربندی یا گواهی روی یک Node اعمال نشود، یا خود Node هشداری داشته باشد.'),
+      block('node_added', 'نصب یک Node جدید تمام شود.'),
       block('nginx_failed', 'آزمون یا بارگذاری پیکربندی nginx شکست بخورد (پیکربندی قبلی بازگردانده می‌شود).'),
       block('daemon_start', 'سرویس LiveMirror (دوباره) راه‌اندازی شود؛ برای آگاهی از ری‌استارت‌های ناخواسته.'),
       block('backup_failed', 'پشتیبان خودکار دیتابیس (روزانه) نوشته نشود'))),
   msg,
   h('div', { class: 'savebar' }, saveBtn));
   append(body, [form]);
+}
+
+// ================================================================ nodes
+
+// A node is a second server that carries the same mirrors. The pages draw what
+// really happens: a rack that fills up unit by unit, a temporary SSH cable that
+// is cut after the installation, and the encrypted channel that replaces it.
+
+// id: [title, unit of the rack it fills]
+const NODE_STEPS = {
+  connect: ['اتصال به سرور', 0],
+  check: ['بررسی سیستم‌عامل و منابع', 0],
+  upload: ['فرستادن بستهٔ نصب', 1],
+  packages: ['نصب nginx و پیش‌نیازها', 1],
+  install: ['نصب هستهٔ میرور', 2],
+  channel: ['ساخت کانال امن بین دو سرور', 3],
+  close: ['بستن SSH و فراموش کردن رمز', 3],
+  certs: ['کپی گواهی‌های SSL', 4],
+  config: ['کپی میرورها و پیکربندی nginx', 5],
+  verify: ['آزمون نهایی', 5],
+};
+const NODE_STEP_IDS = Object.keys(NODE_STEPS);
+const RACK = ['سیستم‌عامل', 'nginx و بسته‌ها', 'هستهٔ میرور', 'کانال امن', 'گواهی‌های SSL', 'میرورها'];
+const NODE_STATE = {
+  online: ['آنلاین', 'good'], offline: ['قطع', 'bad'], connecting: ['در حال اتصال', 'info'],
+  installing: ['در حال نصب', 'info'], failed: ['نصب ناتمام', 'bad'],
+};
+const calmMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+const nodePath = (id) => '/nodes/' + encodeURIComponent(id);
+const nodeText = (s) => bidiText(s);
+function nodeError(err) { return (err.body && err.body.code && err.message) || translateError(err.message) || err.message; }
+
+// stepsOf fills the gaps of an installation that went on later: a joined node
+// has passed everything before the last step that is known.
+function stepsOf(n) {
+  const list = (n.setup && n.setup.steps || []).map(s => Object.assign({}, s));
+  const last = list.reduce((at, s, i) => s.state === 'pending' ? at : i, 0);
+  if (n.joined) list.forEach((s, i) => { if (s.state === 'pending' && i < last) s.state = 'done'; });
+  return list;
+}
+const stepOver = (s) => s && (s.state === 'done' || s.state === 'warn');
+
+function nodeMode(n) {
+  return n.setup || n.state === 'installing' || n.state === 'failed' ? 'setup' : 'active';
+}
+
+// rack draws a server as six units. set(i, state) moves a unit in: off, run, on, bad.
+function rack({ x, y, w, uh, gap, labels, filled }) {
+  const units = RACK.map((label, i) => {
+    const uy = y + i * (uh + gap), my = uy + uh / 2;
+    const vents = svg('path', { class: 'vent', d: [0, 1, 2].slice(0, w < 100 ? 2 : 3).map(k => `M${x + 12 + k * 7},${my - 5}v10`).join('') });
+    return svg('g', { class: ['unit', filled && 'on'] },
+      svg('rect', { class: 'slot', x, y: uy, width: w, height: uh, rx: 5 }),
+      svg('g', { class: 'mod' },
+        svg('rect', { class: 'face', x, y: uy, width: w, height: uh, rx: 5 }), vents,
+        svg('circle', { class: 'led', cx: x + w - 13, cy: my, r: 3.5 }),
+        labels && svg('text', { x: x + w - 26, y: my + 4, direction: 'rtl', 'text-anchor': 'start' }, label)));
+  });
+  const p = 9, hgt = RACK.length * uh + (RACK.length - 1) * gap;
+  const el = svg('g', { class: 'rack' }, svg('rect', { class: 'frame', x: x - p, y: y - p, width: w + 2 * p, height: hgt + 2 * p, rx: 12 }), units);
+  return { el, set(i, st) { units[i].setAttribute('class', 'unit ' + st); }, mid: (i) => y + i * (uh + gap) + uh / 2, bottom: y + hgt + p, left: x - p, right: x + w + p };
+}
+
+function runBeam(layer, d, cls, back) {
+  if (!layer || calmMotion.matches || layer.childElementCount > 12) return;
+  const p = svg('path', { class: ['beam', cls], d, pathLength: 100 });
+  layer.append(p);
+  p.animate([{ strokeDashoffset: back ? -100 : 12 }, { strokeDashoffset: back ? 12 : -100 }], { duration: 1100, easing: 'cubic-bezier(.45,.05,.35,1)', fill: 'both' })
+    .onfinish = () => p.remove();
+}
+
+// nodeScene is this server, the new server and what runs between them.
+function nodeScene() {
+  const wrap = h('div', { class: 'scene' });
+  let data = { name: '', ip: '' }, width = 0, ui = null;
+
+  const draw = () => {
+    const W = Math.floor(wrap.clientWidth);
+    if (W < 240 || W === width) return;
+    width = W;
+    const small = W < 640, uh = small ? 24 : 31, gap = 5, top = 22;
+    const nw = small ? 146 : 236, pw = small ? 66 : 150;
+    const side = small ? 24 : Math.min(150, Math.round(W * .09));
+    const me = rack({ x: W - side - pw, y: top, w: pw, uh, gap, filled: true });
+    const it = rack({ x: side, y: top, w: nw, uh, gap, labels: true });
+    const H = me.bottom + 56;
+    const x1 = me.left, x2 = it.right, dx = (x1 - x2) / 3, sag = small ? 8 : 20;
+    const curve = (y, a, b) => `M${a},${y}C${a - (a - b) / 3},${y + sag} ${b + (a - b) / 3},${y + sag} ${b},${y}`;
+    const sshY = me.mid(1), tlsY = me.mid(3);
+    const ssh = curve(sshY, x1, x2), sshBack = curve(sshY, x2, x1), tls = curve(tlsY, x1, x2);
+    const cap = (x, a, b, w) => {
+      const n = Math.max(8, Math.floor(w / 7.6)), cut = (s) => s.length > n ? s.slice(0, n - 1) + '…' : s;
+      return [svg('text', { class: 'cap', x, y: me.bottom + 25, direction: 'rtl', 'text-anchor': 'middle' }, a),
+        svg('text', { class: 'cap2', x, y: me.bottom + 44, 'text-anchor': 'middle' }, cut(b), svg('title', null, b))];
+    };
+    const layer = svg('g');
+    const capIt = svg('g'), mid = (x1 + x2) / 2;
+    const chip = (cls, y, ic, full, short) => h('span', { class: ['scene-chip', cls], css: { left: mid + 'px', top: y + sag * .75 + 'px' } }, icon(ic), small ? short : full);
+    const root = svg('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'این سرور و سرور جدید' },
+      svg('path', { class: 'cable ghost', d: tls }),
+      svg('path', { class: 'cable ssh', d: ssh, pathLength: 100 }), svg('path', { class: 'cable ssh', d: sshBack, pathLength: 100 }),
+      svg('path', { class: 'cable tls', d: tls, pathLength: 100 }),
+      layer, me.el, it.el, cap(me.left + pw / 2 + 9, 'این سرور', location.hostname, small ? 110 : 260), capIt);
+    replace(wrap, root, chip('ssh', sshY, 'key', 'SSH موقت', 'SSH'), chip('tls', tlsY, 'lock', 'TLS دوطرفه', 'TLS'));
+    ui = { it, layer, ssh, tls, caption: () => replace(capIt, cap(it.left + nw / 2 + 9, data.name || 'سرور جدید', data.ip || 'IP', nw + 30)) };
+    apply();
+  };
+
+  const apply = () => {
+    if (!ui) return;
+    const st = {};
+    for (const s of data.steps || []) st[s.id] = s;
+    RACK.forEach((_, i) => {
+      const mine = NODE_STEP_IDS.filter(id => NODE_STEPS[id][1] === i).map(id => st[id]).filter(Boolean);
+      ui.it.set(i, !mine.length ? 'off' : mine.some(s => s.state === 'failed') ? 'bad' : mine.every(stepOver) ? 'on'
+        : mine.some(s => s.state !== 'pending') ? 'run' : 'off');
+    });
+    const started = (data.steps || []).some(s => s.state !== 'pending');
+    wrap.dataset.ssh = stepOver(st.close) || started && !data.running ? 'cut' : started ? 'live' : 'off';
+    wrap.dataset.tls = stepOver(st.channel) ? 'live' : 'off';
+    ui.caption();
+  };
+
+  wrap.set = (next) => { data = next; draw(); apply(); };
+  wrap.pulse = () => {
+    if (!ui) return;
+    if (wrap.dataset.tls === 'live') runBeam(ui.layer, ui.tls, 'tls');
+    else if (wrap.dataset.ssh === 'live') runBeam(ui.layer, ui.ssh, 'ssh');
+  };
+  const ro = new ResizeObserver(draw);
+  ro.observe(wrap);
+  wrap.dispose = () => ro.disconnect();
+  return wrap;
+}
+
+// stepList is the installation as a list whose marks tick one after another.
+function stepList() {
+  const rows = NODE_STEP_IDS.map((id) => {
+    const r = { key: '' };
+    r.time = h('span', { class: 'step-time' });
+    r.note = h('div', { class: 'step-note' });
+    r.items = h('div', { class: 'step-items' });
+    r.bar = h('div', { class: 'step-bar' });
+    r.live = h('div', { class: 'step-live' });
+    r.warn = h('div', { class: 'step-warn' });
+    r.pre = h('pre', { class: 'code wrap' });
+    r.log = h('details', { class: 'step-log hidden', ontoggle: () => { r.pre.scrollTop = r.pre.scrollHeight; } }, h('summary', null, 'خروجی سرور'), r.pre);
+    r.el = h('li', { class: 'step', 'data-state': 'pending' },
+      h('span', { class: 'step-mark', 'aria-hidden': 'true' }, svg('svg', { viewBox: '0 0 32 32' },
+        svg('circle', { class: 'm-bg', cx: 16, cy: 16, r: 13 }), svg('circle', { class: 'm-arc', cx: 16, cy: 16, r: 13, pathLength: 100 }),
+        svg('path', { class: 'm-ok', d: 'M10.5 16.5l4 4 7.5-8.5', pathLength: 1 }), svg('path', { class: 'm-bad', d: 'M12 12l8 8M20 12l-8 8' }),
+        svg('path', { class: 'm-warn', d: 'M16 10v7M16 21.5v.01' }))),
+      h('div', { class: 'step-main' }, h('div', { class: 'step-top' }, h('b', null, NODE_STEPS[id][0]), h('span', { class: 'sr-only', ref: el => { r.say = el; } }), r.time),
+        r.note, r.items, r.bar, r.live, r.warn, r.log));
+    return r;
+  });
+  const el = h('ol', { class: 'steps' }, rows.map(r => r.el));
+  const SAY = { pending: 'در انتظار', running: 'در حال انجام', done: 'انجام شد', warn: 'با هشدار انجام شد', failed: 'ناموفق' };
+  el.set = (steps) => steps.forEach((s, i) => {
+    const r = rows[i];
+    if (s.started_at) r.time.textContent = fmtSeconds(Math.max(1, (toDate(s.finished_at || Date.now()) - toDate(s.started_at)) / 1000));
+    else r.time.textContent = '';
+    const key = JSON.stringify(s);
+    if (key === r.key) return;
+    r.key = key;
+    r.el.dataset.state = s.state;
+    r.say.textContent = SAY[s.state] || '';
+    const log = s.log || [], running = s.state === 'running';
+    r.note.textContent = nodeText(s.note);
+    replace(r.items, (s.items || []).map(t => h('span', { class: 'chip' }, t)));
+    replace(r.bar, running && s.total > 0 && [progressBar(s.done || 0, s.total), h('span', null, `${fmtBytes(s.done || 0)} از ${fmtBytes(s.total)}`)]);
+    r.live.textContent = running && log.length ? log[log.length - 1].trim() : '';
+    replace(r.warn, (s.warnings || []).map(t => h('div', null, nodeText(t))));
+    r.log.classList.toggle('hidden', !log.length);
+    const atEnd = r.pre.scrollHeight - r.pre.scrollTop - r.pre.clientHeight < 40;
+    r.pre.textContent = log.join('\n');
+    if (atEnd) r.pre.scrollTop = r.pre.scrollHeight;
+  });
+  return el;
+}
+
+// copyLine is one value to take away: its name, the value and a copy button.
+function copyLine(label, value, href) {
+  return h('div', { class: 'copyline' }, h('span', { class: 'k' }, label),
+    href ? h('a', { class: 'v', href, target: '_blank', rel: 'noopener noreferrer' }, value) : h('span', { class: 'v' }, value),
+    btn('', { icon: 'copy', kind: 'ghost', size: 'sm', title: 'کپی ' + label, onclick: () => copyText(value) }));
+}
+
+// loginFields are the three things a new server is entered with.
+function loginFields(user) {
+  const text = (attrs) => h('input', Object.assign({ class: 'input ltr', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off' }, attrs));
+  const f = {
+    ip: text({ name: 'node-ip', placeholder: '203.0.113.10', inputmode: 'decimal' }),
+    user: text({ name: 'node-user', value: user || 'root' }),
+    password: text({ name: 'node-secret', type: 'password', autocomplete: 'new-password' }),
+  };
+  const eye = btn('', { icon: 'eye', kind: 'ghost', size: 'sm', title: 'نمایش رمز', onclick: () => {
+    const show = f.password.type === 'password';
+    f.password.type = show ? 'text' : 'password';
+    eye.setAttribute('aria-pressed', String(show));
+  } });
+  f.passwordBox = h('div', { class: 'with-eye' }, f.password, eye);
+  return f;
+}
+
+// markField shows the message of the server next to the field it is about.
+function markField(fields, msgBox, err) {
+  const at = { ip: 'ip', self: 'ip', exists: 'ip', user: 'user', password: 'password', login: 'password', ssh_port: 'ssh_port', host_key: 'host_key', port: 'port',
+    data_dir: 'data_dir', name: 'name', rate: 'rate' }[err.body && err.body.code];
+  for (const el of Object.values(fields)) if (el instanceof HTMLInputElement) el.removeAttribute('aria-invalid');
+  const el = fields[at];
+  if (el) {
+    el.setAttribute('aria-invalid', 'true');
+    const box = el.closest('details');
+    if (box) box.open = true;
+    el.focus();
+  }
+  msgBox.className = 'alert bad';
+  replace(msgBox, nodeText(nodeError(err)), err.detail && h('div', { class: 'small ltr-block' }, err.detail));
+}
+
+async function pageNodeNew(ctx) {
+  if (state.me.node) { go('/nodes'); return; }
+  ctx.title('Node جدید');
+  const num = (v, attrs) => h('input', Object.assign({ class: 'input ltr', type: 'number', value: v, min: 1, max: 65535 }, attrs));
+  const f = loginFields();
+  Object.assign(f, {
+    name: h('input', { class: 'input', maxlength: 60, autocomplete: 'off', placeholder: 'همان IP' }),
+    ssh_port: num(22), port: num(8687, { min: 1024 }),
+    data_dir: h('input', { class: 'input ltr', placeholder: '/mnt', spellcheck: 'false', autocomplete: 'off' }),
+    host_key: h('input', { class: 'input ltr', placeholder: 'SHA256:…', spellcheck: 'false', autocomplete: 'off' }),
+    rate: h('input', { class: 'input ltr', value: '30M', autocomplete: 'off' }),
+  });
+  const copy = h('input', { type: 'checkbox', checked: true, onchange: () => { f.rate.disabled = !copy.checked; } });
+  const scene = nodeScene();
+  ctx.onDispose(scene.dispose);
+  const preview = () => scene.set({ name: f.name.value.trim(), ip: f.ip.value.trim() });
+  f.ip.addEventListener('input', preview);
+  f.name.addEventListener('input', preview);
+  const msg = h('div', { class: 'hidden', role: 'alert' });
+  const start = btn('شروع نصب', { kind: 'primary', icon: 'zap', type: 'submit' });
+  const have = h('p', { class: 'faint small' });
+
+  const form = h('form', { class: 'card node-form', novalidate: true, autocomplete: 'off', onsubmit: (e) => {
+    e.preventDefault();
+    const rate = parseSize(f.rate.value);
+    if (isNaN(rate)) { markField(f, msg, new ApiError(400, 'سرعت کپی نامعتبر است (نمونه: 30M، 0)', '', { code: 'rate' })); return; }
+    busy(start, async () => {
+      try {
+        const n = await POST('/nodes', { ip: f.ip.value.trim(), user: f.user.value.trim(), password: f.password.value, name: f.name.value.trim(),
+          ssh_port: Number(f.ssh_port.value) || 22, port: Number(f.port.value) || 0, data_dir: f.data_dir.value.trim(), host_key: f.host_key.value.trim(),
+          copy: copy.checked, copy_rate: rate });
+        f.password.value = '';
+        go(nodePath(n.id));
+      } catch (err) { if (err.status !== 401) markField(f, msg, err); }
+    });
+  } },
+  h('div', { class: 'node-login' },
+    field('IP سرور', f.ip), field('نام کاربری', f.user), h('div', { class: 'field' }, h('span', null, 'رمز سرور'), f.passwordBox), start),
+  msg,
+  h('p', { class: 'node-say' }, icon('lock'), 'رمز فقط برای همین نصب به کار می‌رود و هیچ‌جا ذخیره نمی‌شود. بعد از نصب، دو سرور با یک کانال رمزنگاری‌شدهٔ جدا به هم وصل‌اند و عوض شدن رمز سرور اثری ندارد.'),
+  h('details', { class: 'more' }, h('summary', null, 'تنظیمات بیشتر'),
+    h('div', { class: 'form-grid' },
+      field('نام', f.name, 'برای شناختن این سرور در پنل'),
+      field('پوشهٔ ذخیرهٔ فایل‌ها', f.data_dir, 'خالی یعنی همان مسیرهای این سرور'),
+      field('پورت SSH', f.ssh_port, 'فقط هنگام نصب'),
+      field('پورت کانال امن', f.port, 'فایروال سرور خودکار باز می‌شود؛ فایروال ارائه‌دهنده را خودتان باز کنید'),
+      field('اثر انگشت کلید SSH', f.host_key, 'اگر آن را دارید وارد کنید تا هویت سرور پیش از فرستادن رمز بررسی شود'),
+      h('div', { class: 'field' }, h('label', { class: 'check' }, copy, 'فایل‌های ذخیره‌شده هم کپی شوند'),
+        h('div', { class: 'inline-field' }, h('span', { class: 'hint' }, 'سقف سرعت بر ثانیه'), f.rate), have))));
+
+  replace(ctx.el,
+    h('section', { class: 'hero on-dark' }, h('div', { class: 'hero-head' },
+      h('div', null, h('a', { class: 'crumb', href: '#/nodes' }, 'Node', icon('back')), h('h1', null, 'Node جدید'),
+        h('p', null, 'یک سرور خام لینوکسی: ', ltr('Ubuntu 20.04+'), '، ', ltr('Debian 11+'), ' یا ', ltr('AlmaLinux / Rocky / RHEL 8+')))), scene),
+    form);
+  preview();
+  f.ip.focus();
+  const list = await loadMirrors();
+  const files = list.reduce((n, m) => n + (m.stats && m.stats.files || 0), 0), bytes = list.reduce((n, m) => n + (m.stats && m.stats.files_bytes || 0), 0);
+  have.textContent = files ? `${fmtNum(files)} فایل، ${fmtBytes(bytes)}؛ پرمصرف‌های اخیر زودتر. 0 یعنی بدون سقف` : 'هنوز فایلی روی این سرور نیست';
+}
+
+// setupView follows an installation from the first connection to the login of
+// the new panel.
+function setupView(ctx, onLeave) {
+  const h1 = h('h1'), sub = h('p');
+  const stop = btn('توقف نصب', { icon: 'x', size: 'sm', onclick: async () => {
+    const ok = await confirmDialog({ title: 'توقف نصب', danger: true, ok: 'متوقف شود',
+      body: 'اگر نصب بسته‌ها روی آن سرور شروع شده باشد همان مرحله تا آخر می‌رود، چون قطع کردنش سیستم را خراب می‌کند. بعداً می‌توانید نصب را ادامه دهید.' });
+    if (!ok) return;
+    busy(stop, async () => { try { await POST(nodePath(node.id) + '/setup/cancel'); } catch (e) { showError(e); } });
+  } });
+  const scene = nodeScene(), steps = stepList();
+  ctx.onDispose(scene.dispose);
+  const over = h('div'), facts = h('div'), dash = h('div', { class: 'ticks', 'aria-hidden': 'true' }, NODE_STEP_IDS.map(() => h('i')));
+  const hero = h('section', { class: 'hero on-dark setup' }, h('div', { class: 'hero-head' },
+    h('div', { 'aria-live': 'polite' }, h('a', { class: 'crumb', href: '#/nodes' }, 'Node', icon('back')), h1, sub), h('span', { class: 'spacer' }), stop), scene, dash);
+  const el = h('div', { class: 'stack' }, hero, over, h('div', { class: 'grid grid-main' }, card(null, { class: 'steps-card' }, steps), facts));
+  let node = null, overKey = '', factsKey = '', beat = '';
+
+  // Some steps take less than a second. They are still shown one after another,
+  // so nothing jumps; the page is never more than a moment behind.
+  let pos = -1, timer = 0;
+  const reached = (list) => { const i = list.findIndex(x => !stepOver(x)); return i < 0 ? list.length : i; };
+  const walk = () => {
+    timer = 0;
+    const at = reached(stepsOf(node));
+    if (pos < at) pos++;
+    render(node);
+    if (pos < at) timer = setTimeout(walk, 420);
+  };
+  ctx.onDispose(() => clearTimeout(timer));
+  el.set = (n) => {
+    const again = node && n.setup && node.setup && n.setup.started_at !== node.setup.started_at;
+    node = n;
+    const at = reached(stepsOf(n));
+    if (pos < 0 || again || at < pos || calmMotion.matches) pos = at;
+    if (pos < at) { if (!timer) walk(); } else if (!timer) render(n);
+  };
+
+  const render = (n) => {
+    const s = Object.assign({}, n.setup || { state: 'failed', error: n.error && n.error !== 'interrupted' ? n.error : 'LiveMirror در میانهٔ نصب دوباره راه‌اندازی شد', steps: [], resumable: n.joined });
+    const list = stepsOf(n);
+    if (pos < reached(list)) {
+      s.state = 'running';
+      list.forEach((x, i) => { if (i === pos) Object.assign(x, { state: 'running', finished_at: null }); else if (i > pos) list[i] = { id: x.id, state: 'pending' }; });
+    }
+    const at = list.findIndex(x => x.state === 'running'), done = list.filter(stepOver).length;
+    const ok = s.state === 'done', running = s.state === 'running';
+    const secs = s.started_at ? fmtSeconds(Math.max(1, (toDate(s.finished_at || Date.now()) - toDate(s.started_at)) / 1000)) : '';
+    h1.textContent = ok ? `${n.name} آماده است` : running ? (at >= 0 ? NODE_STEPS[list[at].id][0] : 'شروع نصب') : s.state === 'cancelled' ? 'نصب متوقف شد' : 'نصب کامل نشد';
+    sub.textContent = ok ? `نصب و بررسی در ${secs} تمام شد` : running ? `مرحلهٔ ${fmtNum(at + 1)} از ${fmtNum(list.length)} · ${secs}` : list.length ? `در مرحلهٔ ${fmtNum(Math.min(done + 1, list.length))} از ${fmtNum(list.length)} ایستاد` : n.ip;
+    hero.dataset.state = s.state;
+    stop.classList.toggle('hidden', !running);
+    [...dash.children].forEach((i, k) => { i.className = list[k] ? list[k].state : 'pending'; });
+    scene.set({ name: n.name === n.ip ? 'سرور جدید' : n.name, ip: n.ip, steps: list, joined: n.joined, running });
+    const now = JSON.stringify([list.map(x => [x.state, x.done, (x.log || []).length])]);
+    if (now !== beat || running) scene.pulse();
+    beat = now;
+    if (list.length) steps.set(list);
+    const fk = JSON.stringify([s.facts, n.status && [n.status.version, n.status.mirrors], n.host_key, ok]);
+    if (fk !== factsKey) { factsKey = fk; replace(facts, factsCard(n, s, ok)); }
+    const ok2 = JSON.stringify([s.state, s.code, s.error, !!s.login]);
+    if (ok2 !== overKey) {
+      overKey = ok2;
+      replace(over, ok ? handover(n, s, onLeave) : !running && retryCard(n, s, onLeave));
+    }
+  };
+  return el;
+}
+
+function factsCard(n, s, ok) {
+  const f = s.facts, st = n.status;
+  const row = (k, v, cls) => [h('dt', null, k), h('dd', { class: cls }, v || h('span', { class: 'ghost-line' }))];
+  const mirrors = st && st.mirrors || [];
+  return card(ok ? 'اطلاعات سیستم جدید' : 'سرور جدید', { class: 'facts-card' }, h('dl', { class: 'kv' },
+    row('IP', n.ip, 'ltr mono'),
+    row('سیستم‌عامل', f && f.os, 'ltr'),
+    row('نام میزبان', f && f.hostname, 'ltr mono'),
+    row('پردازنده', f && `${fmtNum(f.cpus)} هسته، ${ltr(f.arch)}`),
+    row('حافظه', f && fmtBytes(f.memory)),
+    row('دیسک', f && `${fmtBytes(f.disk_free)} خالی از ${fmtBytes(f.disk)}`),
+    ok && st && [row('LiveMirror', st.version, 'ltr mono'),
+      row('میرورها', mirrors.length ? h('span', null, fmtNum(mirrors.length), ' میرور، ', fmtNum(Object.keys(st.certs || {}).length), ' گواهی') : 'هنوز میروری نیست'),
+      row('کانال امن', h('span', null, 'پورت ', fmtNum(n.port).replace(/[٬,]/g, ''), '، گواهی تا ', fmtDate(st.channel_not_after)))],
+    n.host_key && row('کلید SSH', n.host_key, 'ltr mono small')));
+}
+
+function handover(n, s, onLeave) {
+  const mirrors = (n.status && n.status.mirrors || []).filter(m => m.enabled !== false);
+  const v6 = n.ip.includes(':');
+  const records = mirrors.flatMap(m => m.domains);
+  const done = btn(s.login ? 'رمز را برداشتم' : 'صفحهٔ این Node', { kind: 'primary', icon: 'check', onclick: () => busy(done, async () => {
+    try { await POST(nodePath(n.id) + '/setup/ack'); onLeave(); } catch (e) { showError(e); }
+  }) });
+  return h('section', { class: 'card handover' },
+    s.login && h('div', null, h('h2', null, 'پنل این سرور'),
+      h('p', null, 'این رمز ساخته شده و فقط همین‌جا، حداکثر یک ساعت، دیده می‌شود. مرورگر بار اول دربارهٔ گواهی پنل هشدار می‌دهد.'),
+      copyLine('نشانی', s.login.url, s.login.url), s.login.user && copyLine('کاربر', s.login.user), s.login.password && copyLine('رمز', s.login.password)),
+    h('div', null, h('h2', null, 'فرستادن کاربران به این سرور'),
+      records.length ? [h('p', null, `برای هر دامنه یک رکورد ${v6 ? 'AAAA' : 'A'} اضافه کنید؛ اگر رکورد فعلی را هم نگه دارید، ترافیک بین دو سرور تقسیم می‌شود.`),
+        h('div', { class: 'dns' }, records.slice(0, 40).map(d => copyLine(`${d}  ${v6 ? 'AAAA' : 'A'}`, n.ip)))]
+        : h('p', null, 'هر میروری که بسازید خودکار روی این سرور هم می‌آید')),
+    h('div', { class: 'handover-foot' }, done));
+}
+
+function retryCard(n, s, onLeave) {
+  const code = s.code || '';
+  const resumable = s.resumable || n.joined;
+  const f = loginFields(n.user);
+  const key = code === 'hostkey' && /shows the host key (SHA256:[A-Za-z0-9+/]{43})/.exec(s.detail || '');
+  const accept = h('input', { type: 'checkbox' });
+  f.ssh_port = h('input', { class: 'input ltr', type: 'number', min: 1, max: 65535, value: n.ssh_port || 22 });
+  const msg = h('div', { class: 'hidden', role: 'alert' });
+  const again = btn(resumable ? 'ادامهٔ نصب' : code === 'installed' ? 'جایگزینی و نصب' : 'تلاش دوباره', { kind: code === 'installed' ? 'danger solid' : 'primary', icon: 'refresh', type: 'submit' });
+  const drop = btn('حذف از فهرست', { icon: 'trash', kind: 'danger', onclick: () => removeNodeDialog(n) });
+  const form = h('form', { novalidate: true, autocomplete: 'off', onsubmit: (e) => {
+    e.preventDefault();
+    if (key && !accept.checked) { msg.className = 'alert bad'; msg.textContent = 'اگر سرور را تازه نصب کرده‌اید، کلید جدید را بپذیرید'; return; }
+    busy(again, async () => {
+      try {
+        await POST(nodePath(n.id) + '/setup', resumable ? {} : { user: f.user.value.trim(), password: f.password.value, ssh_port: Number(f.ssh_port.value) || 22,
+          host_key: key ? key[1] : '', replace: code === 'installed' });
+        f.password.value = '';
+        onLeave();
+      } catch (err) { if (err.status !== 401) markField(f, msg, err); }
+    });
+  } },
+  !resumable && h('div', { class: 'node-login' }, field('نام کاربری', f.user), h('div', { class: 'field' }, h('span', null, 'رمز سرور'), f.passwordBox), field('پورت SSH', f.ssh_port)),
+  key && h('label', { class: 'check' }, accept, h('span', null, 'سرور را دوباره نصب کرده‌ام؛ کلید جدید درست است: ', h('code', null, key[1]))),
+  code === 'installed' && h('p', { class: 'muted' }, 'با ادامه دادن، میرورها و تنظیمات LiveMirror آن سرور با این سرور یکی می‌شود. فایل‌های ذخیره‌شده‌اش پاک نمی‌شوند.'),
+  msg,
+  h('div', { class: 'form-actions' }, again, h('span', { class: 'spacer' }), drop));
+  return h('section', { class: ['card', 'retry', s.state === 'cancelled' && 'calm'] },
+    h('h2', null, nodeText(s.state === 'cancelled' ? 'نصب را متوقف کردید' : s.error || 'این مرحله کامل نشد')),
+    s.detail && code !== 'hostkey' && (/[\u0600-\u06ff]/.test(s.detail) ? h('p', null, nodeText(s.detail)) : h('pre', { class: 'code wrap' }, s.detail)),
+    resumable && h('p', { class: 'muted' }, 'ادامه دادن به رمز سرور نیاز ندارد.'),
+    form);
+}
+
+async function removeNodeDialog(n) {
+  const serving = n.joined;
+  const ok = await confirmDialog({ title: `حذف ${n.name}`, danger: true, ok: 'حذف شود', body: serving ? [
+    h('p', null, 'این Node از سرور جدا و به یک سرور مستقل تبدیل می‌شود. میرورها و فایل‌هایش می‌مانند و به کارش ادامه می‌دهد.'),
+    h('p', null, 'از این به بعد تغییرها، توکن‌ها و گواهی‌های تمدیدشده به آن نمی‌رسد. اگر دامنه‌ای به ', h('span', { class: 'ltr mono' }, n.ip), ' اشاره می‌کند، رکورد DNS را هم بردارید.')]
+    : 'این سرور از فهرست حذف می‌شود. هر چه تا این‌جا روی آن نصب شده باقی می‌ماند.' });
+  if (!ok) return;
+  const run = async (force) => {
+    await api('DELETE', '/nodes/' + encodeURIComponent(n.id) + (force ? '?force=1' : ''));
+    toast(`${n.name} حذف شد`);
+    go('/nodes');
+  };
+  try { await run(false); } catch (e) {
+    if (!(e.body && e.body.code === 'unreachable')) { showError(e); return; }
+    const force = await confirmDialog({ title: 'Node پاسخ نمی‌دهد', danger: true, ok: 'با این حال حذف شود', body: [
+      h('p', null, 'نمی‌شود به آن گفت که جدا شده است. اگر روشن باشد، با پیکربندی فعلی به کار ادامه می‌دهد و خودش را هنوز Node این سرور می‌داند.'),
+      h('p', { class: 'muted' }, 'بعداً با اجرای ', h('code', null, 'sudo livemirror node leave'), ' روی آن سرور مستقل می‌شود.')] });
+    if (!force) return;
+    try { await run(true); } catch (err) { showError(err); }
+  }
+}
+
+async function pageNode(ctx) {
+  const id = ctx.params[0], base = nodePath(id);
+  ctx.title('Node');
+  let view = null, mode = '', due = 0, wait = 0;
+  const load = async () => {
+    let n;
+    try { n = await GET(base); } catch (e) {
+      if (e.status === 404 && ctx.alive) { go('/nodes'); return; }
+      if (!view) throw e;
+      return;
+    }
+    if (!ctx.alive) return;
+    const next = nodeMode(n);
+    if (next !== mode) {
+      mode = next;
+      view = mode === 'setup' ? setupView(ctx, () => { due = 0; poll.now(); }) : nodeView(ctx, () => { due = 0; poll.now(); });
+      replace(ctx.el, view);
+      ctx.title(n.name);
+    }
+    view.set(n);
+    wait = n.setup && n.setup.state === 'running' ? 0 : n.copy && /running|scanning/.test(n.copy.state) || n.update ? 1900 : 4900;
+    due = Date.now() + wait;
+  };
+  if (state.me.node) { go('/nodes'); return; }
+  let first = true;
+  const poll = ctx.poll(async () => {
+    if (Date.now() < due) return;
+    try { await load(); } catch (e) {
+      if (first && ctx.alive) replace(ctx.el, h('div', { class: 'alert bad' }, 'بارگذاری صفحه ناموفق بود: ', nodeError(e)));
+      throw e;
+    } finally { first = false; }
+  }, 1000);
+}
+
+const share = (used, total) => total > 0 ? Math.min(1, Math.max(0, used / total)) : 0;
+
+// nodeLoads are the three things a server runs out of.
+function nodeLoads(sys) {
+  const disk = (sys.disks || []).reduce((a, d) => !a || share(d.total - d.free, d.total) > share(a.total - a.free, a.total) ? d : a, null);
+  return [
+    ['CPU', share(sys.load1, sys.cpus), fmtPct(share(sys.load1, sys.cpus)), `${ltr(sys.load1.toFixed(2))} روی ${fmtNum(sys.cpus)} هسته`],
+    ['RAM', share(sys.mem_total - sys.mem_available, sys.mem_total), fmtPct(share(sys.mem_total - sys.mem_available, sys.mem_total)), `${fmtBytes(sys.mem_available)} آزاد از ${fmtBytes(sys.mem_total)}`],
+    disk && ['دیسک', share(disk.total - disk.free, disk.total), fmtPct(share(disk.total - disk.free, disk.total)), `${fmtBytes(disk.free)} خالی از ${fmtBytes(disk.total)}`],
+  ].filter(Boolean);
+}
+function loadBar([label, x, pct, title]) {
+  const bar = progressBar(x, 1);
+  if (x > .95) bar.classList.add('bad');
+  return h('div', { class: 'load', title }, h('span', null, label), bar, h('b', null, pct));
+}
+
+function syncBadge(n) {
+  if (n.state !== 'online') return null;
+  if (n.update) return n.update.failed ? h('span', { class: 'badge bad' }, 'به‌روزرسانی ناموفق') : h('span', { class: 'badge info' }, 'به‌روزرسانی به ' + ltr(n.update.version));
+  if (n.sync_error) return h('span', { class: 'badge bad' }, 'ناهماهنگ');
+  return n.in_sync ? h('span', { class: 'badge accent' }, 'هماهنگ') : h('span', { class: 'badge info' }, 'در حال هماهنگی');
+}
+function stateBadge(n) { const [l, c] = NODE_STATE[n.state] || [n.state, '']; return h('span', { class: ['badge', c] }, l); }
+
+const sumFiles = (n) => (n.status && n.status.mirrors || []).reduce((a, m) => ({ files: a.files + m.files, bytes: a.bytes + m.bytes }), { files: 0, bytes: 0 });
+
+// nodeView is a working node.
+function nodeView(ctx, refresh) {
+  let node = null;
+  const act = (label, ic, path, okText, opts = {}) => {
+    const b = btn(label, Object.assign({ icon: ic, onclick: () => busy(b, async () => {
+      try { await POST(nodePath(node.id) + path); if (okText) toast(okText); refresh(); } catch (e) { showError(e, nodeError(e)); }
+    }) }, opts));
+    return b;
+  };
+  const h1 = h('h1'), where = h('p', { class: 'route' }), badges = h('span', { class: 'row' });
+  const panel = h('a', { class: 'btn', target: '_blank', rel: 'noopener noreferrer' }, icon('external'), 'پنل این سرور');
+  const update = act('به‌روزرسانی', 'download', '/update', 'به‌روزرسانی شروع شد', { kind: 'primary' });
+  const rename = btn('', { icon: 'edit', title: 'تغییر نام', onclick: async () => {
+    const name = h('input', { class: 'input', value: node.name, maxlength: 60 });
+    const ok = await confirmDialog({ title: 'تغییر نام', ok: 'ذخیره', body: field('نام', name) });
+    if (!ok) return;
+    try { await api('PATCH', nodePath(node.id), { name: name.value.trim() }); refresh(); } catch (e) { showError(e, nodeError(e)); }
+  } });
+  const head = h('div', { class: 'page-head' }, h('div', null, h('a', { class: 'crumb', href: '#/nodes' }, 'Node', icon('back')), h('div', { class: 'row' }, h1, badges), where),
+    h('span', { class: 'spacer' }), panel, act('هماهنگ‌سازی', 'refresh', '/sync', 'هماهنگ شد', { title: 'فرستادن دوبارهٔ پیکربندی، گواهی‌ها و توکن‌ها' }), update,
+    rename, btn('', { icon: 'trash', kind: 'danger', title: 'حذف Node', onclick: () => removeNodeDialog(node) }));
+
+  const notes = h('div', { class: 'stack notes' }), kpis = h('div', { class: 'kpis' }), mirrors = h('div'), sys = h('div'), chan = h('div');
+  // ---- files
+  const copyText2 = h('p', { class: 'copy-say' }), copyBar = h('div'), rate = h('input', { class: 'input ltr sm', value: '30M', 'aria-label': 'سقف سرعت بر ثانیه' });
+  const stop = act('توقف', 'x', '/copy/stop', '', { size: 'sm' });
+  const start = btn('شروع کپی', { icon: 'copy', size: 'sm', onclick: () => busy(start, async () => {
+    const r = parseSize(rate.value);
+    rate.setAttribute('aria-invalid', String(isNaN(r)));
+    if (isNaN(r)) return;
+    try { await POST(nodePath(node.id) + '/copy', { rate: r }); refresh(); } catch (e) { showError(e, nodeError(e)); }
+  }) });
+  const rateBox = h('label', { class: 'inline-field' }, h('span', { class: 'hint' }, 'سقف سرعت بر ثانیه'), rate);
+  const files = card('کپی فایل‌ها', null, copyText2, copyBar, h('div', { class: 'form-actions' }, start, stop, rateBox));
+
+  const el = h('div', null, head, notes, kpis, h('div', { class: 'grid grid-main' }, h('div', { class: 'stack' }, mirrors, chan), h('div', { class: 'stack' }, sys, files)));
+  const keys = {};
+  const fill = (name, box, data, make) => { const k = JSON.stringify(data); if (keys[name] !== k) { keys[name] = k; replace(box, make()); } };
+
+  el.set = (n) => {
+    node = n;
+    const st = n.status, s = st && st.system;
+    h1.textContent = n.name;
+    fill('badges', badges, [n.state, n.in_sync, n.sync_error, n.update], () => [stateBadge(n), syncBadge(n)]);
+    fill('where', where, [n.ip, s && s.os, st && st.version], () => [h('span', { class: 'ltr' }, n.ip), s && h('span', { class: 'ltr faint' }, s.os), st && h('span', { class: 'ltr faint' }, st.version)]);
+    panel.classList.toggle('hidden', !(st && st.panel_url));
+    if (st && /^https:\/\//.test(st.panel_url || '')) panel.href = st.panel_url;
+    update.classList.toggle('hidden', !n.can_update || n.state !== 'online');
+    fill('notes', notes, [n.state, n.error, n.sync_error, n.warnings, n.update, st && st.alerts], () => {
+      const line = (cls, ...kids) => h('div', { class: ['alert', cls] }, kids);
+      return [
+        n.state === 'offline' && line('bad', h('b', null, 'این Node پاسخ نمی‌دهد. '), 'آخرین ارتباط ', timeEl(n.last_seen_at), n.error && h('div', { class: 'small ltr-block' }, n.error)),
+        n.sync_error && line('bad', h('b', null, 'پیکربندی روی این Node اعمال نشد؛ خودکار دوباره تلاش می‌شود. '), h('div', { class: 'small ltr-block' }, n.sync_error)),
+        n.update && n.update.failed && line('bad', h('b', null, 'به‌روزرسانی کامل نشد. '), 'نسخهٔ قبلی همچنان کار می‌کند. جزئیات روی همان سرور: ', h('code', null, 'journalctl -u livemirror-node-update')),
+        (n.warnings || []).map(w => line('warn', h('b', { class: 'ltr' }, w.mirror), ' ', nodeText(w.text))),
+        (st && st.alerts || []).map(a => line(a.severity === 'critical' ? 'bad' : a.severity === 'warning' ? 'warn' : '', h('b', null, nodeText(a.title)), a.message && h('div', { class: 'msg small' }, nodeText(a.message)))),
+      ];
+    });
+    const t = st && st.today || {}, total = (t.hit_bytes || 0) + (t.miss_bytes || 0), mine = sumFiles(n);
+    const here = state.mirrors.reduce((a, m) => a + (m.enabled && m.stats && m.stats.files || 0), 0);
+    fill('kpis', kpis, [t, mine, here, st && st.active, st && st.jobs], () => [
+      kpi('ترافیک امروز', fmtBytes(total), srcPair(t.hits, t.misses)),
+      kpi('از دیسک', total ? fmtPct(t.hit_bytes / total) : '—', 'امروز، بر حسب حجم'),
+      kpi('فایل‌ها', fmtNum(mine.files), `${fmtBytes(mine.bytes)}؛ این سرور ${fmtNum(here)} فایل دارد`),
+      kpi('دانلود از مبدأ', fmtNum(st && st.active), `${fmtNum(st && st.jobs && st.jobs.queued)} در صف، ${fmtNum(st && st.jobs && st.jobs.failed)} ناموفق`)]);
+    fill('mirrors', mirrors, [st && st.mirrors, st && st.certs, st && st.tokens, state.mirrors.length], () => card('میرورهای این Node', { flush: true },
+      table([{ label: 'میرور' }, { label: 'فایل‌ها' }, { label: 'گواهی SSL' }, { label: 'توکن مبدأ' }], (st && st.mirrors || []).map(m => {
+        const c = st.certs && st.certs[m.id], local = state.mirrors.find(x => x.id === m.id);
+        const all = local && local.stats && local.stats.files || 0;
+        const soon = c && toDate(c.not_after) - Date.now() < 14 * 864e5;
+        return h('tr', null,
+          h('td', null, h('a', { class: 'ltr', href: `#/mirrors/${encodeURIComponent(m.id)}/stats` }, h('b', null, m.id)), !m.enabled && h('span', { class: 'badge' }, 'غیرفعال'),
+            h('div', { class: 'ltr mono small faint' }, m.domains.join('  '))),
+          h('td', { class: 'nowrap' }, `${fmtNum(m.files)} از ${fmtNum(Math.max(all, m.files))}`, h('div', { class: 'small faint' }, fmtBytes(m.bytes))),
+          h('td', { class: 'nowrap' }, c ? h('span', { class: soon && 'err-text' }, 'تا ', fmtDate(c.not_after)) : h('span', { class: 'faint' }, '—')),
+          h('td', { class: 'nowrap' }, st.tokens && st.tokens[m.id] ? h('span', null, 'تا ', fmtDate(st.tokens[m.id])) : h('span', { class: 'faint' }, 'ندارد')));
+      }), 'هنوز میروری نیست؛ هر میروری که بسازید خودکار این‌جا هم می‌آید')));
+    fill('sys', sys, [s, st && st.uptime_seconds], () => card('سیستم', null, s ? [h('div', { class: 'loads' }, nodeLoads(s).map(loadBar)),
+      h('dl', { class: 'kv' }, h('dt', null, 'نام میزبان'), h('dd', { class: 'ltr mono' }, s.hostname), h('dt', null, 'پردازنده'), h('dd', { class: 'ltr' }, s.cpu || s.arch),
+        h('dt', null, 'کرنل'), h('dd', { class: 'ltr mono small' }, s.kernel), h('dt', null, 'روشن از'), h('dd', null, fmtSeconds(s.uptime_seconds) + ' پیش'))] : h('div', { class: 'empty slim' }, 'هنوز ارتباطی برقرار نشده است')));
+    fill('chan', chan, [n.port, n.last_seen_at, st && st.applied_at, st && st.channel_not_after], () => card('کانال امن', null, h('dl', { class: 'kv' },
+      h('dt', null, 'پروتکل'), h('dd', null, ltr('TLS 1.3'), '، هر دو سمت با گواهی اختصاصی'),
+      h('dt', null, 'نشانی'), h('dd', { class: 'ltr mono' }, `${n.ip.includes(':') ? `[${n.ip}]` : n.ip}:${n.port}`),
+      h('dt', null, 'آخرین ارتباط'), h('dd', null, timeEl(n.last_seen_at)),
+      st && [h('dt', null, 'آخرین تغییر'), h('dd', null, timeEl(st.applied_at)), h('dt', null, 'گواهی کانال'), h('dd', null, 'تا ', fmtDate(st.channel_not_after), '؛ خودکار تمدید می‌شود')])));
+    // files
+    const c = n.copy, busyCopy = c && /running|scanning/.test(c.state);
+    stop.classList.toggle('hidden', !busyCopy);
+    start.classList.toggle('hidden', !!busyCopy);
+    rateBox.classList.toggle('hidden', !!busyCopy);
+    start.disabled = n.state !== 'online';
+    copyText2.textContent = !c ? 'فایل‌هایی که این‌جا هست و روی Node نیست، پرمصرف‌های اخیر زودتر. هر فایلی که نباشد با اولین درخواست هم گرفته می‌شود.'
+      : c.state === 'scanning' ? 'در حال مقایسهٔ فایل‌های دو سرور'
+        : c.state === 'running' ? `${fmtNum(c.files_done)} از ${fmtNum(c.files)} فایل، ${fmtBytes(c.bytes_done)} از ${fmtBytes(c.bytes)}`
+          : c.state === 'done' ? (c.files ? `${fmtNum(c.files_done)} فایل کپی شد (${fmtBytes(c.bytes_done)})` : 'همهٔ فایل‌ها از قبل روی این Node بود') + (c.skipped ? `؛ ${fmtNum(c.skipped)} فایل رد شد` : '') + (c.no_space ? '؛ دیسک Node جای بیشتری نداشت' : '')
+            : c.state === 'stopped' ? `متوقف شد؛ ${fmtNum(c.files_done)} از ${fmtNum(c.files)} فایل کپی شده است` : 'کپی فایل‌ها ناتمام ماند: ' + nodeText(c.error);
+    replace(copyBar, busyCopy && progressBar(c.bytes_done, c.state === 'scanning' ? 0 : c.bytes));
+  };
+  if (!state.mirrors.length) loadMirrors().then(() => { if (node && ctx.alive) el.set(node); }).catch(() => {});
+  return el;
+}
+
+async function pageNodes(ctx) {
+  ctx.title('Node');
+  if (state.me.node) { nodeSelfPage(ctx); return; }
+  const sub = h('p'), body = h('div'), kpis = h('div', { class: 'kpis' });
+  const add = h('a', { class: 'btn primary', href: '#/nodes/new' }, icon('plus'), 'Node جدید');
+  replace(ctx.el, h('section', { class: 'hero on-dark' }, h('div', { class: 'hero-head' }, h('div', null, h('h1', null, 'Node'), sub), h('span', { class: 'spacer' }), add), body, kpis));
+
+  let scene = null, net = null;
+  const rows = new Map();
+  const makeNet = () => {
+    const list = h('div', { class: 'net-list' }), cables = svg('svg', { class: 'net-cables', 'aria-hidden': 'true' });
+    const r = rack({ x: 10, y: 10, w: 150, uh: 24, gap: 5, filled: true });
+    const hub = h('div', { class: 'net-hub' }, svg('svg', { viewBox: `0 0 170 ${r.bottom + 1}`, width: 170, height: r.bottom + 1, 'aria-hidden': 'true' }, r.el),
+      h('div', null, h('b', null, 'این سرور'), h('span', { class: 'ltr mono' }, location.hostname), h('span', { class: 'ltr' }, state.me.version || '')));
+    const el = h('div', { class: 'net' }, cables, hub, list);
+    const paths = new Map();
+    const layer = svg('g');
+    const draw = () => {
+      const box = el.getBoundingClientRect(), a = (hub.firstChild.getClientRects()[0] || hub.getBoundingClientRect()), all = [...rows.entries()];
+      if (!box.width || !all.length) return;
+      setAttrs(cables, { width: box.width, height: box.height });
+      paths.clear();
+      const stacked = a.bottom <= all[0][1].el.getBoundingClientRect().top + 1;
+      replace(cables, all.map(([id, row], i) => {
+        const c = row.el.getBoundingClientRect(), y = c.top - box.top + (stacked ? 34 : c.height / 2), x = c.right - box.left;
+        let d;
+        if (stacked) {
+          const tx = a.right - box.left - 11;
+          d = `M${tx},${a.bottom - box.top}V${y - 12}Q${tx},${y} ${tx - 12},${y}H${x}`;
+        } else {
+          const x0 = a.left - box.left + 1, y0 = a.top - box.top + r.bottom / 2 + (i - (all.length - 1) / 2) * Math.min(20, 130 / all.length), m = (x0 + x) / 2;
+          d = `M${x0},${y0}C${m},${y0} ${m},${y} ${x},${y}`;
+        }
+        paths.set(id, d);
+        return svg('path', { class: 'cable s-' + row.state, d });
+      }), layer);
+    };
+    const ro = new ResizeObserver(draw);
+    ro.observe(el); ro.observe(list);
+    ctx.onDispose(() => ro.disconnect());
+    return { el, list, draw, pulse: (id) => { if (paths.has(id)) runBeam(layer, paths.get(id), 'tls'); } };
+  };
+
+  const rowBody = (n) => {
+    const st = n.status, name = h('div', { class: 'nn' },
+      h('div', { class: 'row' }, h('a', { href: '#' + nodePath(n.id) }, n.name), stateBadge(n), syncBadge(n)),
+      h('span', { class: 'ltr mono' }, n.ip + (st ? '  ' + st.version : '')));
+    if (nodeMode(n) === 'setup') {
+      const list = stepsOf(n), at = list.find(s => s.state === 'running'), k = list.filter(stepOver).length;
+      const done = n.setup && n.setup.state === 'done';
+      return [name, h('div', { class: 'ns' }, h('div', { class: 'ticks' }, NODE_STEP_IDS.map((_, i) => h('i', { class: list[i] ? list[i].state : 'pending' }))),
+        h('span', null, done ? 'نصب تمام شد؛ برای اطلاعات سرور باز کنید' : at ? `مرحلهٔ ${fmtNum(k + 1)} از ${fmtNum(list.length)}: ${NODE_STEPS[at.id][0]}` : nodeText((n.setup && n.setup.error) || (n.error !== 'interrupted' && n.error) || 'نصب ناتمام مانده است')))];
+    }
+    if (!st) return [name, h('div', { class: 'ns' }, h('span', null, nodeText(n.error) || 'در انتظار اولین پاسخ'))];
+    const t = st.today || {}, total = (t.hit_bytes || 0) + (t.miss_bytes || 0), f = sumFiles(n), c = n.copy;
+    return [name, h('div', { class: 'loads' }, nodeLoads(st.system).map(loadBar)),
+      h('div', { class: 'nf' }, h('div', null, h('b', null, fmtBytes(total)), 'ترافیک امروز'),
+        h('div', null, h('b', null, fmtNum(f.files)), c && c.state === 'running' ? `کپی ${fmtPct(share(c.bytes_done, c.bytes))}` : 'فایل')),
+      n.state === 'offline' && h('div', { class: 'nx' }, 'آخرین ارتباط ', timeEl(n.last_seen_at)),
+      n.state !== 'offline' && n.warnings && n.warnings.length > 0 && h('div', { class: 'nx' }, `${fmtNum(n.warnings.length)} هشدار`)];
+  };
+
+  let due = 0;
+  const render = (list) => {
+    const up = list.filter(n => n.state === 'online').length, wrong = list.filter(n => n.state === 'offline' || n.sync_error).length;
+    replace(sub, !list.length ? 'یک کپی زنده از همین سرور روی سرور دیگر: میرورها، گواهی‌ها و هر تغییر بعدی خودکار به آن می‌رسد'
+      : wrong ? `${fmtNum(wrong)} Node به رسیدگی نیاز دارد` : `${fmtNum(up)} از ${fmtNum(list.length)} آنلاین؛ هر تغییر روی این سرور خودکار به همه می‌رسد`);
+    kpis.classList.toggle('hidden', !list.length);
+    if (!list.length) {
+      if (!scene) { scene = nodeScene(); ctx.onDispose(scene.dispose); rows.clear(); net = null; replace(body, scene); scene.set({ name: 'سرور بعدی شما', ip: 'IP' }); }
+      return;
+    }
+    if (!net) { if (scene) scene.dispose(); scene = null; net = makeNet(); replace(body, net.el); }
+    let shape = false;
+    for (const [id, row] of rows) if (!list.some(n => n.id === id)) { row.el.remove(); rows.delete(id); shape = true; }
+    const pulses = [];
+    for (const n of list) {
+      let row = rows.get(n.id);
+      if (!row) { row = { el: h('article', { class: 'nrow' }), key: '', seen: '' }; rows.set(n.id, row); net.list.append(row.el); shape = true; }
+      const st = n.state === 'online' && n.sync_error ? 'offline' : n.state;
+      if (row.state !== st) { row.state = st; row.el.dataset.state = st; shape = true; }
+      const key = JSON.stringify([n.name, n.state, n.in_sync, n.sync_error, n.warnings, n.setup, n.copy, n.update, n.status && [n.status.system, n.status.today, n.status.mirrors, n.status.version], n.state === 'offline' && fmtRel(n.last_seen_at)]);
+      if (key !== row.key) { row.key = key; replace(row.el, rowBody(n)); }
+      if (n.state === 'online' && row.seen !== n.last_seen_at || n.state === 'installing') pulses.push(n.id);
+      row.seen = n.last_seen_at;
+    }
+    if (shape) net.draw();
+    pulses.forEach((id, i) => setTimeout(() => net && net.pulse(id), i * 180));
+    const sum = list.reduce((a, n) => { const t = n.status && n.status.today || {}; const f = sumFiles(n); return { hits: a.hits + (t.hits || 0), misses: a.misses + (t.misses || 0), hb: a.hb + (t.hit_bytes || 0), mb: a.mb + (t.miss_bytes || 0), files: a.files + f.files, bytes: a.bytes + f.bytes }; },
+      { hits: 0, misses: 0, hb: 0, mb: 0, files: 0, bytes: 0 });
+    replace(kpis, kpi('آنلاین', `${fmtNum(up)} از ${fmtNum(list.length)}`, 'هر 30 ثانیه بررسی می‌شود'), kpi('ترافیک امروز', fmtBytes(sum.hb + sum.mb), srcPair(sum.hits, sum.misses)),
+      kpi('از دیسک', sum.hb + sum.mb ? fmtPct(sum.hb / (sum.hb + sum.mb)) : '—', 'امروز، همهٔ Nodeها'), kpi('فایل‌ها', fmtNum(sum.files), fmtBytes(sum.bytes)));
+  };
+  const first = (await GET('/nodes')).nodes;
+  if (!ctx.alive) return;
+  render(first);
+  due = Date.now() + 2000;
+  ctx.poll(async () => {
+    if (Date.now() < due) return;
+    const { nodes } = await GET('/nodes');
+    if (!ctx.alive) return;
+    render(nodes);
+    due = Date.now() + (nodes.some(n => n.state === 'installing') ? 900 : 4900);
+  }, 1000);
+}
+
+// nodeSelfPage is what a node shows about itself.
+function nodeSelfPage(ctx) {
+  const m = state.me.node;
+  const leave = btn('جدا شدن از سرور اصلی', { kind: 'danger', onclick: async () => {
+    const ok = await confirmDialog({ title: 'جدا شدن از سرور اصلی', danger: true, ok: 'جدا شود', body: [
+      h('p', null, 'این سرور مستقل می‌شود. میرورها، گواهی‌ها و فایل‌هایش می‌مانند و از همین پنل قابل ویرایش خواهند بود.'),
+      h('p', null, 'از این به بعد تغییرهای سرور اصلی به این‌جا نمی‌رسد و تمدید گواهی‌ها با خود این سرور است.')] });
+    if (!ok) return;
+    busy(leave, async () => {
+      try { await POST('/node/leave'); state.me = await GET('/auth/me'); renderShell(); toast('این سرور مستقل شد'); go('/'); } catch (e) { showError(e, nodeError(e)); }
+    });
+  } });
+  replace(ctx.el, h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'این سرور یک Node است'),
+    h('p', null, 'میرورها، گواهی‌ها و توکن‌ها را سرور اصلی می‌فرستد؛ تغییرها را همان‌جا انجام دهید')), h('span', { class: 'spacer' }),
+  /^https:\/\//.test(m.panel_url || '') && h('a', { class: 'btn primary', href: m.panel_url }, icon('external'), 'پنل سرور اصلی')),
+  card('ارتباط با سرور اصلی', null, h('dl', { class: 'kv' },
+    h('dt', null, 'نام این Node'), h('dd', null, m.name), h('dt', null, 'سرور اصلی'), h('dd', { class: 'ltr mono' }, [primaryName(m), m.primary_ip].filter(Boolean).join('  ')),
+    h('dt', null, 'کانال'), h('dd', null, ltr('TLS 1.3'), ' دوطرفه، پورت ', String(m.port)), h('dt', null, 'عضو از'), h('dd', null, fmtDate(m.joined_at)),
+    h('dt', null, 'آخرین تغییر'), h('dd', null, timeEl(m.applied_at)), h('dt', null, 'گواهی کانال'), h('dd', null, 'تا ', fmtDate(m.channel_not_after))),
+  h('div', { class: 'form-actions' }, leave)));
 }
 
 // ================================================================ settings

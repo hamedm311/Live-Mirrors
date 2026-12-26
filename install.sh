@@ -302,7 +302,7 @@ EOF
             fi
             local who
             who=$(listener "$PANEL_PORT")
-            if [[ -n $who ]]; then retry "port $PANEL_PORT is already used by \"$who\""; PANEL_PORT=""; continue; fi
+            if [[ -n $who && $who != livemirror ]]; then retry "port $PANEL_PORT is already used by \"$who\""; PANEL_PORT=""; continue; fi
             break
         done
         ok "panel: https://$PANEL_IP:$PANEL_PORT/"
@@ -343,20 +343,24 @@ FORCE_DNS=0
 install_packages() {
     step "Packages"
     ((${#PKGS[@]})) && info "installing: ${PKGS[*]}"
+    ((${#PKGS[@]})) && wait_for_packages
     if [[ $FAMILY == debian ]]; then
         export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l
-        ((${#PKGS[@]})) && { apt-get update -qq >/dev/null 2>&1 || warn "apt-get update failed: package lists may be stale"; }
+        if ((${#PKGS[@]})) && ! pkg_run apt-get "${APT_WAIT[@]}" update -qq; then
+            warn "apt-get update failed: package lists may be stale"
+            pkg_error
+        fi
     fi
     if [[ $FAMILY == rhel && " ${PKGS[*]} " == *" certbot "* ]] && ! rpm -q epel-release >/dev/null 2>&1; then
         if ! dnf -y -q install epel-release >/dev/null 2>&1; then
             # RHEL itself has no epel-release package in its repositories.
-            dnf -y -q install "https://dl.fedoraproject.org/pub/epel/epel-release-latest-${OS_MAJOR}.noarch.rpm" >/dev/null 2>&1 ||
+            pkg_run dnf -y -q install "https://dl.fedoraproject.org/pub/epel/epel-release-latest-${OS_MAJOR}.noarch.rpm" ||
                 warn "could not enable EPEL (needed for certbot)"
         fi
     fi
     local p failed=()
     for p in "${PKGS[@]}"; do
-        if pkg_install "$p"; then ok "$p"; else failed+=("$p"); fi
+        if pkg_install "$p"; then ok "$p"; else failed+=("$p"); pkg_error; fi
     done
     if ((${#failed[@]})); then
         if [[ " ${failed[*]} " == *" nginx "* ]]; then die "could not install nginx ($PKG_HINT nginx)"; fi
@@ -379,14 +383,43 @@ install_packages() {
     fi
 }
 
-PKG_HINT=""
+PKG_HINT="" PKG_OUT=""
+# A new server is often still installing its own updates and holds the lock.
+APT_WAIT=(-o DPkg::Lock::Timeout=600 -o Acquire::Retries=3)
+wait_for_packages() {
+    if command -v cloud-init >/dev/null && [[ $(cloud-init status 2>/dev/null) == *running* ]]; then
+        info "waiting for cloud-init to finish the first boot"
+        timeout 600 cloud-init status --wait >/dev/null 2>&1 || true
+    fi
+    [[ $FAMILY == debian ]] || return 0
+    local i
+    for ((i = 0; i < 120; i++)); do
+        # apt-get update itself does not wait for the lock of the package lists.
+        # (unattended-upgrade-shutdown always runs on Ubuntu and means nothing.)
+        pgrep -x 'apt|apt-get|dpkg' >/dev/null 2>&1 ||
+            pgrep -f '/usr/bin/unattended-upgrade( |$)' >/dev/null 2>&1 || return 0
+        if ((i == 0)); then info "waiting for another package installation to finish"; fi
+        sleep 5
+    done
+}
+pkg_run() { # pkg_run COMMAND...: up to three attempts, output kept in PKG_OUT
+    local i
+    for i in 1 2 3; do
+        PKG_OUT=$("$@" 2>&1) && return 0
+        if ((i < 3)); then sleep $((i * 5)); fi
+    done
+    return 1
+}
+pkg_error() { # why the package manager failed
+    printf '%s\n' "$PKG_OUT" | grep -v '^[[:space:]]*$' | tail -n 5 | sed 's/^/      /' || true
+}
 pkg_install() {
     if [[ $FAMILY == debian ]]; then
         PKG_HINT="apt-get install"
-        apt-get install -y -qq --no-install-recommends "$1" >/dev/null 2>&1
+        pkg_run apt-get "${APT_WAIT[@]}" install -y -qq --no-install-recommends "$1"
     else
         PKG_HINT="dnf install"
-        dnf -y -q install "$1" >/dev/null 2>&1
+        pkg_run dnf -y -q install "$1"
     fi
 }
 
@@ -600,7 +633,9 @@ summary() {
     printf '\n%s══════════════════════════════════════════════════════════════%s\n' "$C_G" "$C_0"
     printf '%s  LiveMirror %s is installed%s\n\n' "$C_B" "$REL_VERSION" "$C_0"
     printf '  Panel:     %s\n' "$url"
-    if [[ -n $pw ]]; then
+    if [[ ${LIVEMIRROR_HIDE_LOGIN:-} == 1 ]]; then # the output is shown elsewhere
+        printf '  Login:     in %s\n' "$CRED_FILE"
+    elif [[ -n $pw ]]; then
         printf '  Username:  %s\n  Password:  %s\n' "${user:-admin}" "$pw"
         printf '  %s(also in %s: change the password in the panel, then delete that file)%s\n' "$C_D" "$CRED_FILE" "$C_0"
     else

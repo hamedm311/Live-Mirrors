@@ -75,9 +75,12 @@ func trustRealIP(next http.Handler) http.Handler {
 			return
 		}
 		r.RemoteAddr = net.JoinHostPort(ip.String(), "0")
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), proxiedKey{}, true)))
 	})
 }
+
+// proxiedKey marks requests that came through the panel domain.
+type proxiedKey struct{}
 
 // site returns the panel domain stored in the database.
 func (s *Server) site() model.PanelSite {

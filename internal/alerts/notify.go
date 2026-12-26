@@ -42,6 +42,16 @@ type Message struct {
 	Time       time.Time  `json:"time"`
 }
 
+// mirror is the mirror the alert is about; "" when it is about a node, whose
+// name is in the title.
+func (m Message) mirror() string {
+	switch m.Rule {
+	case RuleNodeDown, RuleNodeProblem, RuleNodeAdded:
+		return ""
+	}
+	return m.Subject
+}
+
 var severityFA = map[Severity]string{Critical: "بحرانی", Warning: "هشدار", Info: "اطلاع"}
 var severityIcon = map[Severity]string{Critical: "🔴", Warning: "🟠", Info: "🔵"}
 
@@ -81,8 +91,8 @@ func (m Message) footer() []string {
 func (m Message) Plain() string {
 	var b strings.Builder
 	b.WriteString(bidi(m.heading()) + "\n\n" + bidi(m.Text) + "\n\n")
-	if m.Subject != "" {
-		b.WriteString("میرور: " + bidi(m.Subject) + "\n")
+	if m.mirror() != "" {
+		b.WriteString("میرور: " + bidi(m.mirror()) + "\n")
 	}
 	b.WriteString("قانون: " + bidi(m.Rule) + "\n")
 	for _, l := range m.footer() {
@@ -97,8 +107,8 @@ func (m Message) Plain() string {
 func (m Message) telegramHTML() string {
 	var b strings.Builder
 	b.WriteString("<b>" + html.EscapeString(bidi(m.heading())) + "</b>\n" + html.EscapeString(bidi(truncateRunes(m.Text, 3000))) + "\n\n")
-	if m.Subject != "" {
-		b.WriteString("میرور: <code>" + html.EscapeString(m.Subject) + "</code>\n")
+	if m.mirror() != "" {
+		b.WriteString("میرور: <code>" + html.EscapeString(m.mirror()) + "</code>\n")
 	}
 	for _, l := range m.footer() {
 		b.WriteString(html.EscapeString(bidi(l)) + "\n")
@@ -294,8 +304,8 @@ func sendEmail(ctx context.Context, ch Channel, m Message) error {
 
 func buildEmail(from *mail.Address, to []string, m Message) []byte {
 	subject := "[LiveMirror] " + m.heading()
-	if m.Subject != "" {
-		subject += " (" + m.Subject + ")"
+	if m.mirror() != "" {
+		subject += " (" + m.mirror() + ")"
 	}
 	id := make([]byte, 12)
 	_, _ = rand.Read(id)

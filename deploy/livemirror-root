@@ -1,0 +1,75 @@
+#!/bin/sh
+# LiveMirror storage helper, run as root through sudo by the daemon of a node
+# when the primary server sends a mirror whose storage directory is missing:
+#   livemirror-root create DIR
+# Creates DIR for the livemirror user. An existing directory is only accepted
+# when it is empty or already belongs to livemirror; nothing in it changes.
+# Every argument is validated: sudo lets the daemon pass any.
+#
+# Only below /mnt, /srv and /data, and below the directories root listed in
+# $ROOTS (one per line; the installation of a node does it). Elsewhere an empty
+# directory of root can be one that runs what is put into it.
+set -eu
+ROOTS=/etc/livemirror/storage-roots
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 022
+die() { echo "$*" >&2; exit 2; }
+[ $# -eq 2 ] && [ "$1" = create ] || die "usage: livemirror-root create DIR"
+dir=$2
+
+[ ${#dir} -le 1024 ] || die "path too long"
+case "$dir" in *"
+"*) die "invalid path";; esac
+printf '%s' "$dir" | grep -Eq '^(/[A-Za-z0-9._@+-]+)+$' || die "the path contains unsupported characters: $dir"
+case "$dir/" in
+    */../*|*/./*) die "the path must be clean: $dir";;
+esac
+case "$dir" in
+    /bin|/boot|/dev|/etc|/home|/lib|/lib64|/media|/mnt|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var|/var/lib|/var/www|/var/log|/var/tmp)
+        die "refusing to use the system directory $dir";;
+    /etc/*|/usr/*|/boot/*|/efi/*|/proc/*|/sys/*|/dev/*|/run/*|/root/*|/bin/*|/sbin/*|/lib/*|/lib64/*|/tmp/*|/var/tmp/*|/var/run/*|/var/log/*|/var/spool/*|/var/lib/livemirror|/var/lib/livemirror/*|/var/lib/mysql*|/var/lib/selinux*|/var/lib/rpm*|/var/lib/dpkg*|/opt/livemirror|/opt/livemirror/*)
+        die "refusing to use $dir";;
+esac
+
+allowed=
+case "$dir" in /mnt/*|/srv/*|/data|/data/*) allowed=1;; esac
+if [ -z "$allowed" ] && [ -f "$ROOTS" ] && [ "$(stat -c %u "$ROOTS")" = 0 ]; then
+    while IFS= read -r base || [ -n "$base" ]; do
+        base=${base%/}
+        case "$base" in /?*) ;; *) continue;; esac
+        case "$dir/" in "$base"/*) allowed=1; break;; esac
+    done <"$ROOTS"
+fi
+[ -n "$allowed" ] || die "$dir is not allowed for mirrors yet. Run on this server: echo $dir | sudo tee -a $ROOTS"
+
+# Every directory above must be a real one that only root can write to:
+# otherwise its owner could swap it while this runs.
+parent=$dir
+while :; do
+    parent=${parent%/*}
+    [ -n "$parent" ] || break
+    if [ -L "$parent" ]; then die "$parent is a symbolic link"; fi
+    if [ -e "$parent" ]; then
+        [ -d "$parent" ] || die "$parent is not a directory"
+        [ "$(stat -c %u "$parent")" = 0 ] || die "$parent does not belong to root"
+        case "$(stat -c %A "$parent")" in
+            ?????w????*|????????w?*) die "$parent is writable by others";;
+        esac
+    fi
+done
+
+if [ -L "$dir" ]; then die "$dir is a symbolic link"; fi
+if [ -e "$dir" ]; then
+    [ -d "$dir" ] || die "$dir is not a directory"
+    if [ "$(stat -c %U "$dir")" != livemirror ]; then
+        # lost+found: a freshly mounted disk.
+        [ -z "$(ls -A "$dir" | grep -vx 'lost+found' | head -n 1)" ] ||
+            die "$dir exists, is not empty and does not belong to livemirror"
+        chown livemirror:livemirror "$dir"
+        chmod 0755 "$dir"
+    fi
+else
+    mkdir -p "${dir%/*}/"
+    install -d -m 0755 -o livemirror -g livemirror "$dir"
+fi
+echo "root=$dir"

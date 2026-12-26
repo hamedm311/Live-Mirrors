@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/mail"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -452,5 +453,23 @@ func TestBidi(t *testing.T) {
 		if got := bidi(in); got != want {
 			t.Errorf("bidi(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// The subject of a node alert is an internal id, not a mirror.
+func TestNodeAlertNamesNoMirror(t *testing.T) {
+	m := Message{Kind: "firing", Rule: RuleNodeDown, Subject: "n2ff9a188d73d", Title: "Node «fra» در دسترس نیست", Severity: Critical, Time: time.Now()}
+	from := &mail.Address{Address: "a@example.com"}
+	for name, out := range map[string]string{"mail": m.Plain(), "telegram": m.telegramHTML()} {
+		if strings.Contains(out, "میرور:") || strings.Contains(out, m.Subject) || !strings.Contains(out, "fra") {
+			t.Errorf("%s:\n%s", name, out)
+		}
+	}
+	if strings.Contains(string(buildEmail(from, []string{"b@example.com"}, m)), m.Subject) {
+		t.Error("the subject line shows the id")
+	}
+	m.Rule, m.Subject = RuleOriginDown, "alma"
+	if !strings.Contains(m.Plain(), "میرور: ") {
+		t.Errorf("mirror alert:\n%s", m.Plain())
 	}
 }

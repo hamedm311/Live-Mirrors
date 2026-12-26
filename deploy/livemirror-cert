@@ -4,6 +4,11 @@
 #   livemirror-cert info  DOMAIN
 # Prints cert=, key= and not_after= lines. Every argument is validated: sudo
 # lets the daemon call this script with arbitrary arguments.
+#
+# For nodes (further servers with a copy of this one):
+#   livemirror-cert export NAME        print certificate and key of live/NAME
+#   livemirror-cert import MIRROR_ID   store the ones read from stdin (on a node)
+#   livemirror-cert remove MIRROR_ID   delete an imported certificate
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin   # /snap/bin: certbot installed as a snap (Ubuntu)
 ACME_ROOT=/var/www/livemirror-acme
@@ -13,6 +18,74 @@ EMAIL_RE='^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'
 die() { echo "$*" >&2; exit 2; }
 [ $# -ge 2 ] || die "usage: livemirror-cert issue|info DOMAIN..."
 action=$1; shift
+
+# ---- certificates of nodes -------------------------------------------------
+
+# Only a certificate that LiveMirror obtained, that a mirror uses, and no other
+# site of this server, may leave it: the daemon must not reach the keys of other
+# services. The files of certbot tell who obtained it, because the daemon can
+# not write to them. Root can allow others in $SHARED (one name per line).
+SHARED=/etc/livemirror/shared-certs
+shared() { [ -f "$SHARED" ] && [ "$(stat -c %u "$SHARED")" = 0 ] && grep -Fqx "$1" "$SHARED"; }
+ours() {
+    conf=/etc/letsencrypt/renewal/$1.conf
+    grep -Eqs '^authenticator *= *webroot *$' "$conf" && grep -Eqs "^webroot_path *= *$ACME_ROOT,? *\$" "$conf"
+}
+export_cert() {
+    dir=/etc/letsencrypt/live/$1
+    printf '%s' "$1" | grep -Eq "$DOMAIN_RE" || die "invalid name"
+    [ -f "$dir/fullchain.pem" ] && [ -f "$dir/privkey.pem" ] || { echo "no certificate $1" >&2; exit 1; }
+    grep -Fqs "$dir/privkey.pem" /etc/nginx/livemirror/sites/*.conf || die "$1 is not used by a mirror"
+    if ! shared "$1"; then
+        ours "$1" || die "$1 was not issued by LiveMirror. To copy it to nodes, run on this server: echo $1 | sudo tee -a $SHARED"
+        others=$(grep -rlFs "$dir/" /etc/nginx /etc/httpd/conf /etc/httpd/conf.d /etc/apache2 /etc/haproxy \
+            /etc/postfix /etc/dovecot /etc/exim* 2>/dev/null | grep -v '^/etc/nginx/livemirror/' || true)
+        [ -z "$others" ] || die "$1 is also used outside LiveMirror ($(echo $others)). To copy it to nodes, run on this server: echo $1 | sudo tee -a $SHARED"
+    fi
+    cat "$dir/fullchain.pem"
+    echo
+    cat "$dir/privkey.pem"
+}
+
+import_cert() {
+    store=/etc/letsencrypt/livemirror-node
+    install -d -m 0755 "$store"
+    tmp=$(mktemp -d "$store/.new.XXXXXX")
+    trap 'rm -rf "${tmp:?}"' EXIT
+    (umask 077
+     head -c 262144 >"$tmp/in"
+     awk '/^-----BEGIN CERTIFICATE-----$/ {p=1} p {print} /^-----END CERTIFICATE-----$/ {p=0}' "$tmp/in" >"$tmp/fullchain.pem"
+     awk '/^-----BEGIN ([A-Z]+ )?PRIVATE KEY-----$/ {p=1} p {print} /^-----END ([A-Z]+ )?PRIVATE KEY-----$/ {p=0}' "$tmp/in" >"$tmp/privkey.pem")
+    [ -s "$tmp/fullchain.pem" ] && [ -s "$tmp/privkey.pem" ] || die "certificate or key missing"
+    a=$(openssl x509 -noout -pubkey -in "$tmp/fullchain.pem") || die "invalid certificate"
+    b=$(openssl pkey -pubout -in "$tmp/privkey.pem" 2>/dev/null) || die "invalid key"
+    [ "$a" = "$b" ] || die "the key does not belong to the certificate"
+    openssl x509 -noout -checkend 0 -in "$tmp/fullchain.pem" >/dev/null || die "the certificate has expired"
+    chmod 0644 "$tmp/fullchain.pem"
+    chmod 0600 "$tmp/privkey.pem"
+    install -d -m 0755 "$store/$1"
+    mv -f "$tmp/privkey.pem" "$store/$1/privkey.pem"
+    mv -f "$tmp/fullchain.pem" "$store/$1/fullchain.pem"
+    if command -v restorecon >/dev/null 2>&1; then restorecon -R "$store" 2>/dev/null || true; fi
+    echo "cert=$store/$1/fullchain.pem"
+    echo "key=$store/$1/privkey.pem"
+    echo "not_after=$(openssl x509 -enddate -noout -in "$store/$1/fullchain.pem" | cut -d= -f2)"
+}
+
+case "$action" in
+    export|import|remove)
+        [ $# -eq 1 ] || die "usage: livemirror-cert $action NAME"
+        case "$1" in *"
+"*) die "invalid name";; esac
+        [ "$action" != export ] || { export_cert "$1"; exit 0; }
+        printf '%s' "$1" | grep -Eqx '[a-z0-9][a-z0-9-]{0,30}[a-z0-9]' || die "invalid mirror id"
+        [ "$action" != import ] || { import_cert "$1"; exit 0; }
+        id=$1
+        rm -f "/etc/letsencrypt/livemirror-node/${id:?}/fullchain.pem" "/etc/letsencrypt/livemirror-node/${id:?}/privkey.pem"
+        rmdir "/etc/letsencrypt/livemirror-node/${id:?}" 2>/dev/null || true
+        exit 0;;
+esac
+# ----------------------------------------------------------------------------
 
 domains=""; email=""
 for a in "$@"; do

@@ -1,0 +1,29 @@
+#!/bin/sh
+# LiveMirror node updater, run as root through sudo by the daemon of a node
+# when the primary server asks for its version:
+#   livemirror-node-update TAG
+# Starts livemirror-update, which only installs official releases (with their
+# checksum) and goes back by itself when an update fails. It runs as its own
+# unit because it restarts the daemon that called it. Older versions than the
+# installed one are refused.
+set -eu
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+die() { echo "$*" >&2; exit 2; }
+[ $# -eq 1 ] || die "usage: livemirror-node-update TAG"
+tag=$1
+case "$tag" in *"
+"*) die "invalid version";; esac
+[ ${#tag} -le 64 ] && printf '%s' "$tag" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?' || die "invalid version"
+current=$(/usr/local/bin/livemirror version)
+[ "$tag" != "$current" ] || { echo "already on $tag"; exit 0; }
+case "$current" in
+    v[0-9]*)
+        # ~ sorts a release candidate before its release.
+        newest=$(printf '%s\n%s\n' "$tag" "$current" | tr - '~' | sort -V | tail -n 1 | tr '~' -)
+        [ "$newest" = "$tag" ] || die "$tag is older than the installed $current";;
+esac
+systemctl reset-failed livemirror-node-update.service 2>/dev/null || true
+# A failed unit stays loaded, so the daemon can report it.
+systemd-run --quiet --unit=livemirror-node-update --description="LiveMirror update to $tag" \
+    /usr/local/sbin/livemirror-update --version "$tag" --yes
+echo "started"

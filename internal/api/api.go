@@ -22,6 +22,7 @@ import (
 	"livemirror/internal/model"
 	"livemirror/internal/monitor"
 	"livemirror/internal/nginxconf"
+	"livemirror/internal/node"
 	"livemirror/internal/originauth"
 	"livemirror/internal/pathutil"
 	"livemirror/internal/queue"
@@ -51,6 +52,9 @@ type Deps struct {
 	TokenStatus func(mirrorID string) originauth.Status
 	// Requests is the request log (nil when disabled).
 	Requests *reqlog.Log
+	// Nodes and Agent are the two sides of a mirror network (nil in tests).
+	Nodes *node.Manager
+	Agent *node.Agent
 }
 
 type Server struct {
@@ -73,15 +77,15 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/health", s.health)
 	mux.HandleFunc("GET /api/v1/stats", s.stats)
 	mux.HandleFunc("GET /api/v1/mirrors", s.listMirrors)
-	mux.HandleFunc("POST /api/v1/mirrors", s.createMirror)
+	mux.HandleFunc("POST /api/v1/mirrors", s.own(s.createMirror))
 	mux.HandleFunc("GET /api/v1/mirrors/{id}", s.getMirror)
-	mux.HandleFunc("PATCH /api/v1/mirrors/{id}", s.updateMirror)
-	mux.HandleFunc("DELETE /api/v1/mirrors/{id}", s.deleteMirror)
+	mux.HandleFunc("PATCH /api/v1/mirrors/{id}", s.own(s.updateMirror))
+	mux.HandleFunc("DELETE /api/v1/mirrors/{id}", s.own(s.deleteMirror))
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/prefetch", s.prefetch)
 	mux.HandleFunc("GET /api/v1/mirrors/{id}/nginx", s.previewNginx)
 	mux.HandleFunc("GET /api/v1/mirrors/{id}/nginx/config", s.getNginxConfig)
-	mux.HandleFunc("PUT /api/v1/mirrors/{id}/nginx/config", s.setNginxConfig)
-	mux.HandleFunc("DELETE /api/v1/mirrors/{id}/nginx/config", s.deleteNginxConfig)
+	mux.HandleFunc("PUT /api/v1/mirrors/{id}/nginx/config", s.own(s.setNginxConfig))
+	mux.HandleFunc("DELETE /api/v1/mirrors/{id}/nginx/config", s.own(s.deleteNginxConfig))
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/nginx/check", s.checkNginxConfig)
 	mux.HandleFunc("POST /api/v1/nginx/apply", s.applyNginx)
 	mux.HandleFunc("GET /api/v1/jobs", s.listJobs)
@@ -99,13 +103,14 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/disk", s.disk)
 	mux.HandleFunc("GET /api/v1/traffic", s.traffic)
 	mux.HandleFunc("GET /api/v1/mirrors/{id}/certificate", s.certificateInfo)
-	mux.HandleFunc("POST /api/v1/mirrors/{id}/certificate", s.issueCertificate)
+	mux.HandleFunc("POST /api/v1/mirrors/{id}/certificate", s.own(s.issueCertificate))
 	mux.HandleFunc("GET /api/v1/mirrors/{id}/origin-auth", s.getOriginAuth)
-	mux.HandleFunc("PUT /api/v1/mirrors/{id}/origin-auth", s.setOriginAuth)
-	mux.HandleFunc("DELETE /api/v1/mirrors/{id}/origin-auth", s.deleteOriginAuth)
+	mux.HandleFunc("PUT /api/v1/mirrors/{id}/origin-auth", s.own(s.setOriginAuth))
+	mux.HandleFunc("DELETE /api/v1/mirrors/{id}/origin-auth", s.own(s.deleteOriginAuth))
 	mux.HandleFunc("GET /api/v1/panel/domain", s.getPanelDomain)
 	mux.HandleFunc("PUT /api/v1/panel/domain", s.setPanelDomain)
 	mux.HandleFunc("DELETE /api/v1/panel/domain", s.deletePanelDomain)
+	s.registerNodes(mux)
 	if s.Alerts != nil {
 		mux.HandleFunc("GET /api/v1/alerts", s.listAlerts)
 		mux.HandleFunc("GET /api/v1/alerts/config", s.alertConfig)

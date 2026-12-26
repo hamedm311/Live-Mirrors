@@ -21,6 +21,7 @@ type originAuthView struct {
 	PublicPrefixes []string           `json:"public_prefixes"`
 	Command        []string           `json:"command"`
 	HasSecret      bool               `json:"has_secret"`
+	FromPrimary    bool               `json:"from_primary"` // this server is a node: the primary sends the tokens
 	HelperDir      string             `json:"helper_dir"`
 	Status         *originauth.Status `json:"status,omitempty"`
 }
@@ -39,6 +40,7 @@ func (s *Server) getOriginAuth(w http.ResponseWriter, r *http.Request) {
 		v.PublicPrefixes = m.OriginAuth.PublicPrefixes
 		v.Command = m.OriginAuth.Command
 		v.HasSecret = m.OriginAuthSecret != ""
+		v.FromPrimary = s.Agent != nil && s.Agent.Managed()
 		if s.TokenStatus != nil {
 			st := s.TokenStatus(m.ID)
 			v.Status = &st

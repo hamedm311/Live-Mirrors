@@ -52,6 +52,8 @@ func runCLI(g globals, args []string) error {
 		return cmdHealth(g, c, args[1:])
 	case "backup":
 		return cmdBackup(g, c, args[1:])
+	case "node", "nodes":
+		return cmdNode(g, c, args[1:])
 	case "doctor":
 		return cmdDoctor(g, c, args[1:])
 	}

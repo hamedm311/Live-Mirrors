@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -90,6 +91,11 @@ Monitoring and alerts:
   alerts config get             print the alert config (secrets masked)
   alerts config set FILE|-      replace it (masked secrets keep their stored value)
 
+Nodes (further servers with a copy of this one; add them in the panel):
+  node [status]                 what this server is a node of, or its own nodes
+  node list                     nodes of this server
+  node leave [-yes]             on a node: become an independent server
+
 Operations:
   doctor                        check the whole installation (run as root)
   backup [list]                 write a database backup now / list backups
@@ -131,7 +137,9 @@ func main() {
 	case "version":
 		fmt.Println(version)
 	case "config":
-		if len(args) != 2 || args[1] != "check" {
+		if len(args) == 3 && args[1] == "merge" && args[2] == "-" {
+			err = cmdConfigMerge(g)
+		} else if len(args) != 2 || args[1] != "check" {
 			err = errors.New("usage: livemirror [-config FILE] config check")
 		} else if _, err = config.Load(g.configPath); err == nil {
 			fmt.Printf("%s is valid\n", g.configPath)
@@ -163,6 +171,13 @@ func printJSON(w io.Writer, v any) {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(v)
+}
+
+// unmarshalStrict refuses unknown fields.
+func unmarshalStrict(b []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
 }
 
 func ctx() context.Context { return context.Background() }

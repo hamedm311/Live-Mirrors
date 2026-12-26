@@ -42,6 +42,27 @@ type Settings struct {
 	NotifySocket string
 	PanelSocket  string // panel proxy socket; "" = no panel domain support
 	ProxySocket  string // origin-auth proxy socket; "" = origin auth unavailable
+	// AcmeUpstream, on a node, returns the address of the primary server,
+	// which holds the certbot challenges. Nil or "" = this server does.
+	AcmeUpstream func() string
+}
+
+func (s Settings) acmeUpstream() (string, error) {
+	if s.AcmeUpstream == nil {
+		return "", nil
+	}
+	addr := s.AcmeUpstream()
+	if addr == "" {
+		return "", nil
+	}
+	ip := net.ParseIP(addr)
+	if ip == nil {
+		return "", fmt.Errorf("invalid address of the primary server: %q", addr)
+	}
+	if ip.To4() == nil {
+		return "[" + ip.String() + "]", nil
+	}
+	return ip.String(), nil
 }
 
 var (
@@ -114,6 +135,7 @@ type siteData struct {
 	AccessLog      string
 	ErrorLog       string
 	AcmeRoot       string
+	AcmeUpstream   string
 	NotifySocket   string
 	ProxySocket    string
 	TmpDir         string
@@ -174,11 +196,7 @@ server {
     }
 
     # certbot --webroot challenges.
-    location ^~ /.well-known/acme-challenge/ {
-        root "{{.AcmeRoot}}";
-        default_type text/plain;
-        try_files $uri =404;
-    }
+{{template "acme" .}}
 
 {{- if .OriginAuth}}
     # Origin authentication (opt-in): the origin expects a short-lived token as
@@ -262,7 +280,21 @@ server {
 {{- template "proxy" .}}
     }
 }
-{{define "proxy"}}
+{{define "acme"}}    location ^~ /.well-known/acme-challenge/ {
+        root "{{.AcmeRoot}}";
+        default_type text/plain;
+{{- if .AcmeUpstream}}
+        # This server is a node: the primary server renews the certificates.
+        try_files $uri @livemirror_acme;
+    }
+    location @livemirror_acme {
+        proxy_pass http://{{.AcmeUpstream}};
+        proxy_set_header Host $host;
+        proxy_connect_timeout 5s;
+{{- else}}
+        try_files $uri =404;
+{{- end}}
+    }{{end}}{{define "proxy"}}
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Accept-Encoding "";
@@ -324,7 +356,12 @@ func Render(s Settings, m model.Mirror) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	acme, err := s.acmeUpstream()
+	if err != nil {
+		return nil, err
+	}
 	d := siteData{
+		AcmeUpstream:   acme,
 		Mirror:         m,
 		ServerNames:    strings.Join(m.Domains, " "),
 		OriginBase:     m.Origin,

@@ -69,6 +69,15 @@ type Manager struct {
 
 	mu        sync.Mutex
 	providers map[string]*provider
+	// pushed is set while another server supplies the tokens (this server is a
+	// node): no helper runs then.
+	pushed map[string]pushedToken
+}
+
+type pushedToken struct {
+	value    string
+	expires  time.Time
+	received time.Time
 }
 
 func New(cfg Config, log *slog.Logger) *Manager {
@@ -90,7 +99,10 @@ func New(cfg Config, log *slog.Logger) *Manager {
 func (m *Manager) Set(mirrorID string, auth *model.OriginAuth, secret string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if auth == nil || len(auth.Command) == 0 {
+	if m.pushed != nil {
+		return
+	}
+	if auth == nil || len(auth.Command) == 0 || secret == "" {
 		if p := m.providers[mirrorID]; p != nil {
 			p.stop()
 			delete(m.providers, mirrorID)
@@ -125,8 +137,18 @@ func (m *Manager) Keep(ids map[string]bool) {
 // available yet or the configuration is missing.
 func (m *Manager) Token(mirrorID string) (string, error) {
 	m.mu.Lock()
-	p := m.providers[mirrorID]
+	p, external := m.providers[mirrorID], m.pushed != nil
+	tok := m.pushed[mirrorID]
 	m.mu.Unlock()
+	if external {
+		switch {
+		case tok.value == "":
+			return "", errors.New("the primary server has not sent an origin token yet")
+		case !m.cfg.clock().Before(tok.expires):
+			return "", errors.New("the origin token of the primary server expired")
+		}
+		return tok.value, nil
+	}
 	if p == nil {
 		return "", errors.New("origin authentication is not configured for this mirror")
 	}
@@ -136,12 +158,52 @@ func (m *Manager) Token(mirrorID string) (string, error) {
 // Status returns a redacted snapshot for a mirror.
 func (m *Manager) Status(mirrorID string) Status {
 	m.mu.Lock()
-	p := m.providers[mirrorID]
+	p, external := m.providers[mirrorID], m.pushed != nil
+	tok := m.pushed[mirrorID]
 	m.mu.Unlock()
+	if external {
+		if tok.value == "" {
+			return Status{Configured: true}
+		}
+		return Status{Configured: true, HasToken: m.cfg.clock().Before(tok.expires), ExpiresAt: tok.expires, LastOK: tok.received}
+	}
 	if p == nil {
 		return Status{}
 	}
 	return p.status()
+}
+
+// SetExternal switches between running the helpers here (off) and tokens that
+// another server pushes (on).
+func (m *Manager) SetExternal(on bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if on == (m.pushed != nil) {
+		return
+	}
+	if !on {
+		m.pushed = nil
+		return
+	}
+	for id, p := range m.providers {
+		p.stop()
+		delete(m.providers, id)
+	}
+	m.pushed = map[string]pushedToken{}
+}
+
+// Push stores the token another server obtained for a mirror.
+func (m *Manager) Push(mirrorID, token string, expires time.Time) error {
+	if !model.ValidToken(token) {
+		return errors.New("not a JWT token")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pushed == nil {
+		return errors.New("tokens are obtained by this server itself")
+	}
+	m.pushed[mirrorID] = pushedToken{value: token, expires: expires, received: m.cfg.clock()}
+	return nil
 }
 
 // Close stops every provider.

@@ -44,6 +44,9 @@ const (
 	RuleNginxFailed  = "nginx_failed"
 	RuleDaemonStart  = "daemon_start"
 	RuleBackupFailed = "backup_failed"
+	RuleNodeDown     = "node_down"
+	RuleNodeProblem  = "node_problem"
+	RuleNodeAdded    = "node_added"
 )
 
 // Channel types.
@@ -132,6 +135,9 @@ type Rules struct {
 	NginxFailed  RuleBase         `json:"nginx_failed"`
 	DaemonStart  RuleBase         `json:"daemon_start"`
 	BackupFailed RuleBase         `json:"backup_failed"`
+	NodeDown     RuleBase         `json:"node_down"`
+	NodeProblem  RuleBase         `json:"node_problem"`
+	NodeAdded    RuleBase         `json:"node_added"`
 }
 
 // Base returns the common part of a rule by name.
@@ -153,6 +159,12 @@ func (r *Rules) Base(name string) (RuleBase, bool) {
 		return r.DaemonStart, true
 	case RuleBackupFailed:
 		return r.BackupFailed, true
+	case RuleNodeDown:
+		return r.NodeDown, true
+	case RuleNodeProblem:
+		return r.NodeProblem, true
+	case RuleNodeAdded:
+		return r.NodeAdded, true
 	}
 	return RuleBase{}, false
 }
@@ -185,6 +197,9 @@ func Default() Config {
 			NginxFailed:  RuleBase{true, Critical},
 			DaemonStart:  RuleBase{true, Info},
 			BackupFailed: RuleBase{true, Warning},
+			NodeDown:     RuleBase{true, Critical},
+			NodeProblem:  RuleBase{true, Warning},
+			NodeAdded:    RuleBase{true, Info},
 		},
 	}
 }
@@ -201,7 +216,7 @@ func (c *Config) Validate() error {
 	}
 	r := &c.Rules
 	for _, name := range []string{RuleDiskLow, RuleJobFailures, RuleOriginDown, RuleQueueBacklog, RuleCertExpiry,
-		RuleNginxFailed, RuleDaemonStart, RuleBackupFailed} {
+		RuleNginxFailed, RuleDaemonStart, RuleBackupFailed, RuleNodeDown, RuleNodeProblem, RuleNodeAdded} {
 		if b, _ := r.Base(name); !b.Severity.valid() {
 			bad("%s: severity must be info, warning or critical", name)
 		}

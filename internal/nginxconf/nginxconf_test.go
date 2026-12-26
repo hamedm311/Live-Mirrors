@@ -166,3 +166,53 @@ func TestRenderOriginAuthAuto(t *testing.T) {
 		t.Errorf("auto mode should not render prefix locations")
 	}
 }
+
+// On a normal server nothing about nodes shows: an update must not touch the
+// generated files.
+func TestRenderWithoutNode(t *testing.T) {
+	m := model.Mirror{ID: "da", Domains: []string{"da.example.com"}, Origin: "https://o.example.com", Root: "/mnt/da", Enabled: true}
+	s := Settings{Resolver: "8.8.8.8", AcmeRoot: "/var/www/acme", ListenHTTP: []string{"80"}, NotifySocket: "/run/n.sock", LogDir: "/var/log/nginx",
+		TrustedCA: "/etc/ca.crt", ListenHTTPS: []string{"443"}}
+	plain, err := Render(s, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(string(plain), "}\n\n") || strings.HasSuffix(string(plain), "\n\n\n") { // as in every version before
+		t.Errorf("end of file: %q", plain[len(plain)-20:])
+	}
+	if !strings.Contains(string(plain), "    location ^~ /.well-known/acme-challenge/ {\n        root \"/var/www/acme\";\n"+
+		"        default_type text/plain;\n        try_files $uri =404;\n    }\n") {
+		t.Errorf("challenge block:\n%s", plain)
+	}
+	s.AcmeUpstream = func() string { return "2001:db8::1" }
+	onNode, err := Render(s, m)
+	if err != nil || !strings.Contains(string(onNode), "proxy_pass http://[2001:db8::1];") {
+		t.Fatalf("node: %v\n%s", err, onNode)
+	}
+	// A file of this server comes first: livemirror doctor checks with one.
+	if !strings.Contains(string(onNode), "try_files $uri @livemirror_acme;") {
+		t.Errorf("node challenge block:\n%s", onNode)
+	}
+	back, err := s.MoveChallenges(string(onNode), "2001:db8::1", "")
+	if err != nil || back != string(plain) {
+		t.Errorf("moved back: %v\n%s", err, back)
+	}
+}
+
+func TestTranslate(t *testing.T) {
+	there := Paths{TrustedCA: "/etc/ssl/a.crt", LogDir: "/var/log/nginx", AcmeRoot: "/var/www/acme", Resolver: "1.1.1.1"}
+	s := Settings{TrustedCA: "/etc/pki/b.crt", LogDir: "/logs", AcmeRoot: "/var/www/acme", Resolver: "9.9.9.9"}
+	from, to := model.Mirror{Root: "/mnt/a", TLSCert: "/mnt/a/tls.pem"}, model.Mirror{Root: "/data/a", TLSCert: "/node/tls.pem"}
+	got, err := s.Translate("root /mnt/a; x /mnt/ab; y \"/mnt/a/x\"; c /mnt/a/tls.pem; ca /etc/ssl/a.crt; l /var/log/nginx/a.log; resolver 1.1.1.1 valid=1m; z 1.1.1.1;", there, from, to)
+	want := "root /data/a; x /mnt/ab; y \"/data/a/x\"; c /node/tls.pem; ca /etc/pki/b.crt; l /logs/a.log; resolver 9.9.9.9 valid=1m; z 1.1.1.1;"
+	if err != nil || got != want {
+		t.Errorf("%v\n got %s\nwant %s", err, got, want)
+	}
+	// The challenges of a hand-edited file go to the primary server too.
+	there.AcmeRoot = "/srv/acme"
+	s.AcmeUpstream = func() string { return "192.0.2.1" }
+	got, err = s.Translate(acmeBlock(siteData{AcmeRoot: "/srv/acme"}), there, from, to)
+	if want := acmeBlock(siteData{AcmeRoot: "/var/www/acme", AcmeUpstream: "192.0.2.1"}); err != nil || got != want {
+		t.Errorf("challenges: %v\n got %s\nwant %s", err, got, want)
+	}
+}

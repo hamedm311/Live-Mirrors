@@ -64,10 +64,11 @@ if [[ -f "$HERE/../update.sh" ]]; then
     ln -sfn /usr/local/sbin/livemirror-update /usr/sbin/livemirror-update
 fi
 
-log "helpers -> /usr/local/libexec/livemirror/ (livemirror-cert, livemirror-selinux)"
+log "helpers -> /usr/local/libexec/livemirror/"
 install -d -m 0755 /usr/local/libexec/livemirror
-install -m 0755 -o root -g root "$HERE/livemirror-cert" /usr/local/libexec/livemirror/livemirror-cert
-install -m 0755 -o root -g root "$HERE/livemirror-selinux" /usr/local/libexec/livemirror/livemirror-selinux
+for hlp in livemirror-cert livemirror-selinux livemirror-root livemirror-node-update; do
+    install -m 0755 -o root -g root "$HERE/$hlp" "/usr/local/libexec/livemirror/$hlp"
+done
 command -v certbot >/dev/null || warn "certbot is not installed: SSL from the panel will not work (dnf/apt install certbot)"
 install -d -m 0755 /etc/letsencrypt   # must exist: the unit makes it writable for certbot
 
@@ -101,7 +102,7 @@ else
     log "keeping existing /etc/livemirror/config.json"
 fi
 
-log "sudoers (nginx -t / reload / certificate + SELinux helpers only)"
+log "sudoers (nginx -t / reload / LiveMirror helpers only)"
 install -m 0440 "$HERE/sudoers.livemirror" /etc/sudoers.d/livemirror.tmp
 sed -i -e "s|/usr/sbin/nginx -t|$NGINX_BIN -t|" -e "s|/usr/bin/systemctl reload nginx|$SYSTEMCTL_BIN reload nginx|" \
     /etc/sudoers.d/livemirror.tmp
@@ -113,6 +114,7 @@ else
 fi
 
 log "kernel: unix datagram queue -> /etc/sysctl.d/90-livemirror.conf"
+install -d -m 0755 /etc/sysctl.d   # missing on minimal systems
 install -m 0644 "$HERE/sysctl.livemirror.conf" /etc/sysctl.d/90-livemirror.conf
 sysctl -q -p /etc/sysctl.d/90-livemirror.conf || warn "could not apply /etc/sysctl.d/90-livemirror.conf"
 

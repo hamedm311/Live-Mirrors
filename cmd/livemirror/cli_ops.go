@@ -222,6 +222,7 @@ type doctor struct {
 	cfg           config.Config
 	results       []checkResult
 	root          bool
+	uptime        time.Duration // of the daemon
 }
 
 func (d *doctor) add(status, area, detail, hint string) {
@@ -457,7 +458,8 @@ func (d *doctor) checkDaemon() bool {
 		d.fail("daemon", "journalctl -u livemirror -n 50", "%v", err)
 		return false
 	}
-	d.ok("daemon", "version %s, up %s", h.Version, (time.Duration(h.Uptime) * time.Second).String())
+	d.uptime = time.Duration(h.Uptime) * time.Second
+	d.ok("daemon", "version %s, up %s", h.Version, d.uptime)
 	return true
 }
 
@@ -1054,9 +1056,10 @@ func blockedFor(root string, uid int, gids map[int]bool) string {
 // currently available (the helper runs and returns a valid JWT).
 func (d *doctor) checkOriginAuth(area, id string) {
 	var v struct {
-		Configured bool `json:"configured"`
-		HasSecret  bool `json:"has_secret"`
-		Status     *struct {
+		Configured  bool `json:"configured"`
+		HasSecret   bool `json:"has_secret"`
+		FromPrimary bool `json:"from_primary"`
+		Status      *struct {
 			HasToken  bool   `json:"has_token"`
 			LastError string `json:"last_error"`
 		} `json:"status"`
@@ -1065,10 +1068,17 @@ func (d *doctor) checkOriginAuth(area, id string) {
 		d.warn(area, "", "could not read origin-auth status: %v", err)
 		return
 	}
+	hasToken := v.Status != nil && v.Status.HasToken
 	switch {
+	case v.FromPrimary && hasToken:
+		d.ok(area, "origin token available (sent by the primary server)")
+	case v.FromPrimary && d.uptime < time.Minute: // tokens are only kept in memory
+		d.warn(area, "wait half a minute", "the primary server has not sent the origin token since the start of the daemon")
+	case v.FromPrimary:
+		d.fail(area, "check this node and the mirror's token in the panel of the primary server", "the primary server has not sent an origin token")
 	case !v.HasSecret:
 		d.fail(area, "set the license key in the panel", "origin auth is on but no license key is stored")
-	case v.Status == nil || !v.Status.HasToken:
+	case !hasToken:
 		hint := "check the token helper and license key"
 		msg := "origin token is not available"
 		if v.Status != nil && v.Status.LastError != "" {

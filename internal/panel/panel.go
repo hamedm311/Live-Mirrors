@@ -231,7 +231,22 @@ func (s *Server) Handler() http.Handler {
 
 	// Everything else of the admin API, behind authentication + audit.
 	mux.Handle("/api/v1/", s.authed(s.audited(s.apiMux.ServeHTTP)))
+	// These carry the password of another server.
+	mux.HandleFunc("POST /api/v1/nodes", s.authed(s.audited(s.overTLS(s.apiMux.ServeHTTP))))
+	mux.HandleFunc("POST /api/v1/nodes/{id}/setup", s.authed(s.audited(s.overTLS(s.apiMux.ServeHTTP))))
 	return s.securityHeaders(s.ipFilter(mux))
+}
+
+// overTLS refuses requests that came over plain HTTP (panel.tls = off). The
+// panel domain is always HTTPS.
+func (s *Server) overTLS(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.secure && r.Context().Value(proxiedKey{}) == nil {
+			writeErr(w, http.StatusBadRequest, "this panel is open over plain HTTP: open it over HTTPS before sending the password of a server")
+			return
+		}
+		next(w, r)
+	}
 }
 
 func (s *Server) securityHeaders(next http.Handler) http.Handler {
@@ -470,8 +485,11 @@ func (s *Server) audited(next http.HandlerFunc) http.HandlerFunc {
 // before a request body is written to the audit log.
 func redactSecrets(body []byte) string {
 	var v any
-	if len(body) == 0 || json.Unmarshal(body, &v) != nil {
-		return string(body)
+	if len(body) == 0 {
+		return ""
+	}
+	if json.Unmarshal(body, &v) != nil {
+		return fmt.Sprintf("(%d bytes, not JSON)", len(body)) // may hold a password
 	}
 	var walk func(any) any
 	walk = func(x any) any {
@@ -485,7 +503,7 @@ func redactSecrets(body []byte) string {
 				}
 				switch strings.ToLower(k) {
 				case "password", "bot_token", "secret", "token", "new", "current":
-					if s, ok := val.(string); ok && s != "" {
+					if val != nil && val != "" { // also when it is not a string
 						t[k] = "***"
 						continue
 					}
@@ -681,7 +699,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	user, _, totp, _ := s.credentials(r.Context())
 	ss := sessionFrom(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{"user": user, "totp_enabled": totp != "", "version": s.version,
+	writeJSON(w, http.StatusOK, map[string]any{"user": user, "totp_enabled": totp != "", "version": s.version, "node": s.api.NodeInfo(),
 		"session": map[string]any{"id": ss.ID[:12], "expires_at": ss.ExpiresAt, "created_at": ss.CreatedAt}})
 }
 

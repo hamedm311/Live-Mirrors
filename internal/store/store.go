@@ -190,6 +190,22 @@ var migrations = [][]string{
 		`ALTER TABLE mirrors ADD COLUMN nginx_conf TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE mirrors ADD COLUMN nginx_conf_base TEXT NOT NULL DEFAULT ''`,
 	},
+	{ // 8: further servers with a copy of this one
+		`CREATE TABLE nodes (
+			id           TEXT PRIMARY KEY,
+			name         TEXT NOT NULL,
+			ip           TEXT NOT NULL UNIQUE,
+			port         INTEGER NOT NULL,
+			state        TEXT NOT NULL,
+			options      TEXT NOT NULL DEFAULT '{}',
+			host_key     TEXT NOT NULL DEFAULT '',
+			error        TEXT NOT NULL DEFAULT '',
+			status       TEXT NOT NULL DEFAULT '',
+			created_at   INTEGER NOT NULL,
+			updated_at   INTEGER NOT NULL,
+			last_seen_at INTEGER NOT NULL DEFAULT 0
+		)`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -318,12 +334,20 @@ func (s *Store) GetMirror(ctx context.Context, id string) (model.Mirror, error) 
 	return m, err
 }
 
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 func (s *Store) CreateMirror(ctx context.Context, m *model.Mirror) error {
+	return createMirror(ctx, s.db, m)
+}
+
+func createMirror(ctx context.Context, db execer, m *model.Mirror) error {
 	now := time.Now().UTC().Truncate(time.Second)
 	m.CreatedAt, m.UpdatedAt = now, now
 	domains, _ := json.Marshal(m.Domains)
 	rules, _ := json.Marshal(m.Rules)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO mirrors (`+mirrorCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := db.ExecContext(ctx, `INSERT INTO mirrors (`+mirrorCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.ID, string(domains), m.Origin, m.Root, m.Enabled, m.MaxConcurrency, m.MaxFileSize,
 		m.TLSCert, m.TLSKey, now.Unix(), now.Unix(), int64(m.RevalidateAfter.D()/time.Second),
 		m.MaxDiskBytes, m.MaxBandwidth, string(rules), marshalAuth(m.OriginAuth), m.OriginAuthSecret,
@@ -335,10 +359,14 @@ func (s *Store) CreateMirror(ctx context.Context, m *model.Mirror) error {
 }
 
 func (s *Store) UpdateMirror(ctx context.Context, m *model.Mirror) error {
+	return updateMirror(ctx, s.db, m)
+}
+
+func updateMirror(ctx context.Context, db execer, m *model.Mirror) error {
 	m.UpdatedAt = time.Now().UTC().Truncate(time.Second)
 	domains, _ := json.Marshal(m.Domains)
 	rules, _ := json.Marshal(m.Rules)
-	res, err := s.db.ExecContext(ctx, `UPDATE mirrors SET domains=?, origin=?, root=?, enabled=?,
+	res, err := db.ExecContext(ctx, `UPDATE mirrors SET domains=?, origin=?, root=?, enabled=?,
 		max_concurrency=?, max_file_size=?, tls_cert=?, tls_key=?, updated_at=?, revalidate_after=?,
 		max_disk_bytes=?, max_bandwidth=?, rules=?, origin_auth=?, origin_auth_secret=?,
 		nginx_conf=?, nginx_conf_base=? WHERE id=?`,
@@ -353,6 +381,41 @@ func (s *Store) UpdateMirror(ctx context.Context, m *model.Mirror) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// ReplaceMirrors makes list the complete set of mirrors. Mirrors that stay
+// keep their files, jobs and statistics.
+func (s *Store) ReplaceMirrors(ctx context.Context, list []model.Mirror) error {
+	have, err := s.ListMirrors(ctx)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	gone := map[string]bool{}
+	for _, m := range have {
+		gone[m.ID] = true
+	}
+	for i := range list {
+		if gone[list[i].ID] {
+			err = updateMirror(ctx, tx, &list[i])
+		} else {
+			err = createMirror(ctx, tx, &list[i])
+		}
+		if err != nil {
+			return err
+		}
+		delete(gone, list[i].ID)
+	}
+	for id := range gone {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM mirrors WHERE id = ?`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteMirror(ctx context.Context, id string) error {
@@ -545,18 +608,28 @@ func (s *Store) MarkDone(ctx context.Context, job model.Job, meta FileMeta) erro
 		model.JobDone, meta.Size, meta.Size, now, now, job.ID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO files (mirror_id, path, size, etag, last_modified,
+	if err := putFile(ctx, tx, job.MirrorID, job.Path, meta, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func putFile(ctx context.Context, db execer, mirrorID, path string, meta FileMeta, now int64) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO files (mirror_id, path, size, etag, last_modified,
 		content_type, sha256, fetched_at, last_access_at, checked_at, next_check_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT (mirror_id, path) DO UPDATE SET size=excluded.size, etag=excluded.etag,
 		last_modified=excluded.last_modified, content_type=excluded.content_type,
 		sha256=excluded.sha256, fetched_at=excluded.fetched_at, checked_at=excluded.checked_at,
 		next_check_at=excluded.next_check_at, check_error=''`,
-		job.MirrorID, job.Path, meta.Size, meta.ETag, unix(meta.LastModified), meta.ContentType,
-		meta.SHA256, now, now, now, unix(meta.NextCheck)); err != nil {
-		return err
-	}
-	return tx.Commit()
+		mirrorID, path, meta.Size, meta.ETag, unix(meta.LastModified), meta.ContentType,
+		meta.SHA256, now, now, now, unix(meta.NextCheck))
+	return err
+}
+
+// PutFile records a file that was put in place without a download job.
+func (s *Store) PutFile(ctx context.Context, mirrorID, path string, meta FileMeta) error {
+	return putFile(ctx, s.db, mirrorID, path, meta, time.Now().Unix())
 }
 
 // AddMisses adds n to the miss counter of a job (burst-filtered misses).
