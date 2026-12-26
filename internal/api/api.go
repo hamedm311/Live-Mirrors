@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -89,6 +90,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/jobs/{id}/cancel", s.cancelJob)
 	mux.HandleFunc("DELETE /api/v1/jobs/{id}", s.removeJob)
 	mux.HandleFunc("GET /api/v1/files", s.listFiles)
+	mux.HandleFunc("GET /api/v1/mirrors/{id}/files", s.listDir)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/files/delete", s.deleteFiles)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/files/refresh", s.refreshFiles)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/reconcile", s.reconcile)
@@ -678,11 +680,37 @@ func (s *Server) removeJob(w http.ResponseWriter, r *http.Request) {
 
 // ------------------------------------------------------------------ files
 
-func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
+func fileFilter(r *http.Request) store.FileFilter {
 	q := r.URL.Query()
-	f := store.FileFilter{MirrorID: q.Get("mirror"), Search: q.Get("q"), Sort: q.Get("sort")}
+	f := store.FileFilter{MirrorID: q.Get("mirror"), Search: q.Get("q"), Sort: q.Get("sort"), Order: q.Get("order")}
 	f.Limit, _ = strconv.Atoi(q.Get("limit"))
 	f.Offset, _ = strconv.Atoi(q.Get("offset"))
+	if dir := strings.Trim(q.Get("dir"), "/"); dir != "" {
+		f.Dir = "/" + dir + "/"
+	} else {
+		f.Dir = "/"
+	}
+	return f
+}
+
+// listDir lists one directory of a mirror: folders with totals, then files.
+func (s *Server) listDir(w http.ResponseWriter, r *http.Request) {
+	f := fileFilter(r)
+	f.MirrorID = r.PathValue("id")
+	if _, err := s.Store.GetMirror(r.Context(), f.MirrorID); err != nil {
+		writeErr(w, statusFor(err), err)
+		return
+	}
+	out, err := s.Store.ListDir(r.Context(), f)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
+	f := fileFilter(r)
 	files, total, err := s.Store.ListFiles(r.Context(), f)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)

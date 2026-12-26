@@ -499,6 +499,33 @@ table.table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .pager { display: flex; align-items: center; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--border); color: var(--text-2); font-size: 13px; }
 .err-text { color: var(--bad); font-size: 13px; font-family: "Vazirmatn", Tahoma, sans-serif; direction: ltr; text-align: right; display: block; overflow-wrap: anywhere; }
 
+/* File manager: the open path, then folders and files in one list. */
+.pathbar { display: flex; align-items: center; gap: 8px 20px; flex-wrap: wrap; padding: 10px 20px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.pathbar .sum { margin-inline-start: auto; color: var(--text-3); font-size: 13px; }
+.crumbs { direction: ltr; display: flex; align-items: center; flex-wrap: wrap; gap: 2px; font-family: var(--mono); font-size: 13px; }
+.crumbs > a, .crumbs > b { text-decoration: none; display: inline-flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: var(--radius-xs); font-weight: 500; color: var(--text-2); word-break: break-all; }
+.crumbs > a:hover { background: var(--surface-3); color: var(--text); text-decoration: none; }
+.crumbs > b { color: var(--text); }
+.crumbs > i { color: var(--text-3); font-style: normal; }
+.crumbs svg { width: 16px; height: 16px; color: var(--accent); flex: none; }
+.table .fname { min-width: 240px; }
+.entry { display: flex; align-items: center; gap: 12px; color: var(--text); text-decoration: none; }
+.entry .n { direction: ltr; font-family: var(--mono); font-size: 13px; line-height: 1.6; word-break: break-all; }
+.entry svg { width: 18px; height: 18px; flex: none; color: var(--text-3); }
+.entry.dir { font-weight: 600; }
+.entry.dir svg { color: var(--accent); fill: var(--accent-soft); }
+.entry.up { color: var(--text-2); }
+a.entry:hover { color: var(--accent-text); text-decoration: none; }
+.fname .sub { display: block; margin-inline-start: 30px; color: var(--text-3); font-size: 12px; }
+.fname .sub.in { direction: ltr; text-align: right; font-family: var(--mono); word-break: break-all; }
+.fname .err-text { margin-inline-start: 30px; }
+.sort { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; padding: 4px 0; font: inherit; color: inherit; cursor: pointer; }
+.num .sort { flex-direction: row-reverse; }
+.sort svg { width: 12px; height: 12px; opacity: 0; transform: rotate(180deg); }
+.sort.asc svg { transform: none; }
+.sort:hover, .sort.on { color: var(--text); }
+.sort.on svg { opacity: 1; }
+
 /* Request log: the edge of a row says where the answer came from. */
 .log td { padding-block: 7px; }
 .log td:first-child { box-shadow: inset -3px 0 0 var(--origin); }

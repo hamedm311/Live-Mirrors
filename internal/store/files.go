@@ -1,9 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,11 +55,61 @@ func (s *Store) GetFile(ctx context.Context, mirrorID, path string) (FileRecord,
 
 type FileFilter struct {
 	MirrorID string
-	Search   string
-	// Sort: recent (default), lru, size, hits, check, path
+	// Dir ("/a/b/") keeps only files in that directory and below it.
+	Dir    string
+	Search string
+	// Sort is a key of fileSorts; Order (asc, desc) overrides its direction.
 	Sort   string
+	Order  string
 	Limit  int
 	Offset int
+}
+
+type fileSort struct {
+	expr string
+	desc bool
+}
+
+var fileSorts = map[string]fileSort{
+	"recent": {"fetched_at", true},
+	"access": {"last_access_at", true},
+	"lru":    {lruExpr, false},
+	"size":   {"size", true},
+	"hits":   {"hits", true},
+	"check":  {"next_check_at", false},
+	"path":   {"path", false},
+}
+
+// resolveSort returns the sort for a key and whether it runs descending.
+func resolveSort(sort, order, def string) (string, fileSort) {
+	fs, ok := fileSorts[sort]
+	if !ok {
+		sort, fs = def, fileSorts[def]
+	}
+	if order == "asc" || order == "desc" {
+		fs.desc = order == "desc"
+	}
+	return sort, fs
+}
+
+func (fs fileSort) sql() string {
+	out := fs.expr
+	if fs.desc {
+		out += " DESC"
+	}
+	if fs.expr == "next_check_at" { // 0 means never: always last
+		out = "next_check_at = 0, " + out
+	}
+	if fs.expr != "path" {
+		out += ", path"
+	}
+	return out
+}
+
+// dirRange returns the bounds of the paths below dir, which ends in "/".
+// '0' is the byte after '/', so the primary key index answers the range.
+func dirRange(dir string) (from, to string) {
+	return dir, dir[:len(dir)-1] + "0"
 }
 
 func (s *Store) ListFiles(ctx context.Context, f FileFilter) ([]FileRecord, int, error) {
@@ -67,35 +119,33 @@ func (s *Store) ListFiles(ctx context.Context, f FileFilter) ([]FileRecord, int,
 		where = append(where, "mirror_id = ?")
 		args = append(args, f.MirrorID)
 	}
+	if f.Dir != "" && f.Dir != "/" {
+		from, to := dirRange(f.Dir)
+		where = append(where, "path >= ? AND path < ?")
+		args = append(args, from, to)
+	}
 	if f.Search != "" {
 		where = append(where, "instr(path, ?) > 0")
 		args = append(args, f.Search)
 	}
+	_, order := resolveSort(f.Sort, f.Order, "recent")
+	return s.queryFiles(ctx, where, args, order, f.Limit, f.Offset)
+}
+
+func (s *Store) queryFiles(ctx context.Context, where []string, args []any, order fileSort, limit, offset int) ([]FileRecord, int, error) {
 	cond := ""
 	if len(where) > 0 {
 		cond = " WHERE " + strings.Join(where, " AND ")
-	}
-	order := map[string]string{
-		"":       "fetched_at DESC",
-		"recent": "fetched_at DESC",
-		"lru":    lruExpr + " ASC",
-		"size":   "size DESC",
-		"hits":   "hits DESC",
-		"check":  "CASE WHEN next_check_at = 0 THEN 1 ELSE 0 END, next_check_at ASC",
-		"path":   "path ASC",
-	}[f.Sort]
-	if order == "" {
-		order = "fetched_at DESC"
 	}
 	var total int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM files`+cond, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	if f.Limit <= 0 || f.Limit > 1000 {
-		f.Limit = 100
+	if limit <= 0 || limit > 1000 {
+		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+fileCols+` FROM files`+cond+` ORDER BY `+order+
-		`, path LIMIT ? OFFSET ?`, append(args, f.Limit, max(f.Offset, 0))...)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+fileCols+` FROM files`+cond+` ORDER BY `+order.sql()+
+		` LIMIT ? OFFSET ?`, append(args, limit, max(offset, 0))...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -109,6 +159,149 @@ func (s *Store) ListFiles(ctx context.Context, f FileFilter) ([]FileRecord, int,
 		out = append(out, r)
 	}
 	return out, total, rows.Err()
+}
+
+// Folder sums up every stored file below one directory.
+type Folder struct {
+	Name         string     `json:"name"`
+	Path         string     `json:"path"`
+	Files        int64      `json:"files"`
+	Bytes        int64      `json:"bytes"`
+	Hits         int64      `json:"hits"`
+	LastAccessAt *time.Time `json:"last_access_at,omitempty"`
+	FetchedAt    time.Time  `json:"fetched_at"`
+}
+
+// DirListing is one page of a directory: its folders first, then its files.
+type DirListing struct {
+	Dir         string       `json:"dir"`
+	Folders     []Folder     `json:"folders"`
+	Files       []FileRecord `json:"files"`
+	FolderCount int          `json:"folder_count"`
+	FileCount   int          `json:"file_count"`
+	// TreeFiles and TreeBytes include everything in the subfolders.
+	TreeFiles int64 `json:"tree_files"`
+	TreeBytes int64 `json:"tree_bytes"`
+}
+
+// ListDir lists one directory of a mirror. Limit and Offset run over the
+// folders and files together; Search is ignored.
+func (s *Store) ListDir(ctx context.Context, f FileFilter) (DirListing, error) {
+	if f.Limit <= 0 || f.Limit > 1000 {
+		f.Limit = 100
+	}
+	f.Offset = max(f.Offset, 0)
+	out := DirListing{Dir: f.Dir, Folders: []Folder{}, Files: []FileRecord{}}
+	key, order := resolveSort(f.Sort, f.Order, "path")
+	from, to := dirRange(f.Dir)
+
+	// name is the first segment after dir, or "" for a file directly in it.
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(rest, 1, max(instr(rest, '/') - 1, 0)) AS name,
+			COUNT(*), SUM(size), SUM(hits), MAX(last_access_at), MAX(fetched_at)
+		FROM (SELECT substr(path, length(?) + 1) AS rest, size, hits, last_access_at, fetched_at
+			FROM files WHERE mirror_id = ? AND path >= ? AND path < ?)
+		GROUP BY name ORDER BY name`, f.Dir, f.MirrorID, from, to)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	var folders []Folder
+	for rows.Next() {
+		var d Folder
+		var access, fetched int64
+		if err := rows.Scan(&d.Name, &d.Files, &d.Bytes, &d.Hits, &access, &fetched); err != nil {
+			return out, err
+		}
+		out.TreeFiles += d.Files
+		out.TreeBytes += d.Bytes
+		if d.Name == "" {
+			continue
+		}
+		d.Path, d.LastAccessAt, d.FetchedAt = f.Dir+d.Name+"/", ptrUnix(access), fromUnix(fetched)
+		folders = append(folders, d)
+	}
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	rows.Close()
+	sortFolders(folders, key, order.desc)
+	out.FolderCount = len(folders)
+	if f.Offset < len(folders) {
+		out.Folders = folders[f.Offset:min(f.Offset+f.Limit, len(folders))]
+	}
+
+	// Always asked, even for a page full of folders: it also returns the count.
+	left := f.Limit - len(out.Folders)
+	files, n, err := s.queryFiles(ctx, []string{"mirror_id = ?", "path >= ?", "path < ?", "instr(substr(path, length(?) + 1), '/') = 0"},
+		[]any{f.MirrorID, from, to, f.Dir}, order, max(left, 1), f.Offset-len(folders))
+	if err != nil {
+		return out, err
+	}
+	out.FileCount = n
+	if left > 0 {
+		out.Files = files
+	}
+	return out, nil
+}
+
+// sortFolders orders folders like the files below them; names break ties and
+// compare numbers by value, so 9 comes before 10.
+func sortFolders(folders []Folder, key string, desc bool) {
+	unix := func(t *time.Time) int64 {
+		if t == nil {
+			return 0
+		}
+		return t.Unix()
+	}
+	slices.SortFunc(folders, func(a, b Folder) int {
+		c := 0
+		switch key {
+		case "size":
+			c = cmp.Compare(a.Bytes, b.Bytes)
+		case "hits":
+			c = cmp.Compare(a.Hits, b.Hits)
+		case "recent":
+			c = a.FetchedAt.Compare(b.FetchedAt)
+		case "access", "lru":
+			c = cmp.Compare(unix(a.LastAccessAt), unix(b.LastAccessAt))
+		case "path":
+			c = naturalCompare(a.Name, b.Name)
+		}
+		if desc {
+			c = -c
+		}
+		if c == 0 {
+			c = naturalCompare(a.Name, b.Name)
+		}
+		return c
+	})
+}
+
+func naturalCompare(a, b string) int {
+	digits := func(s string) int {
+		n := 0
+		for n < len(s) && s[n] >= '0' && s[n] <= '9' {
+			n++
+		}
+		return n
+	}
+	x, y := a, b
+	for x != "" && y != "" {
+		i, j := digits(x), digits(y)
+		if i > 0 && j > 0 {
+			p, q := strings.TrimLeft(x[:i], "0"), strings.TrimLeft(y[:j], "0")
+			if c := cmp.Or(cmp.Compare(len(p), len(q)), cmp.Compare(p, q)); c != 0 {
+				return c
+			}
+			x, y = x[i:], y[j:]
+			continue
+		}
+		if x[0] != y[0] {
+			return cmp.Compare(x[0], y[0])
+		}
+		x, y = x[1:], y[1:]
+	}
+	return cmp.Or(cmp.Compare(len(x), len(y)), cmp.Compare(a, b))
 }
 
 func (s *Store) DeleteFileRecord(ctx context.Context, mirrorID, path string) error {

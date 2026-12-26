@@ -53,6 +53,8 @@ const ICONS = {
   server: 'M4 3h16a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM4 13h16a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1zM7 7h.01M7 17h.01',
   download: 'M12 3v12M7 10l5 5 5-5M5 21h14',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  file: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5',
+  up: 'M12 20V5M6 11l6-6 6 6',
   list: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
   activity: 'M22 12h-4l-3 9L9 3l-3 9H2',
   shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z',
@@ -421,6 +423,7 @@ const ROUTES = [
   [/^\/mirrors\/new$/, () => pageMirrorEdit, '/mirrors'],
   [/^\/mirrors\/([^/]+)\/stats$/, () => pageMirrorStats, '/mirrors'],
   [/^\/mirrors\/([^/]+)\/nginx$/, () => pageMirrorNginx, '/mirrors'],
+  [/^\/mirrors\/([^/]+)\/files$/, () => pageFiles, '/mirrors'],
   [/^\/mirrors\/([^/]+)$/, () => pageMirrorEdit, '/mirrors'],
   [/^\/jobs$/, () => pageJobs, '/jobs'],
   [/^\/requests$/, () => pageRequests, '/requests'],
@@ -443,10 +446,11 @@ function go(path, query) {
   if (location.hash === target) route(); else location.hash = target;
 }
 
-// setQuery updates the URL of the current page without re-rendering it.
-function setQuery(query) {
-  const { path } = parseHash();
-  history.replaceState(null, '', '#' + path + qs(query));
+// setQuery updates the URL of the current page without re-rendering it. With
+// push the back button returns to the previous one.
+function setQuery(query, push) {
+  const target = '#' + parseHash().path + qs(query);
+  if (push && target !== location.hash) history.pushState(null, '', target); else history.replaceState(null, '', target);
 }
 
 function route() {
@@ -761,7 +765,7 @@ function section(title, opts, ...body) {
 function table(cols, rows, empty = 'موردی یافت نشد') {
   if (!rows.length) return h('div', { class: 'empty' }, empty);
   return h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-    h('thead', null, h('tr', null, cols.map(c => h('th', { scope: 'col', class: c.cls }, c.label)))),
+    h('thead', null, h('tr', null, cols.map(c => h('th', { scope: 'col', class: c.cls, 'aria-sort': c.sort && (c.sort === 'asc' ? 'ascending' : 'descending') }, c.label)))),
     h('tbody', null, rows)));
 }
 
@@ -793,7 +797,11 @@ function segmented(options, value, onchange, label) {
 // mirrorHead is the shared top of every page about one mirror.
 function mirrorHead(m, active, ...actions) {
   const q = encodeURIComponent(m.id);
-  const tab = (key, label, ic, href) => h('a', { href, 'aria-current': key === active ? 'page' : null }, icon(ic), label);
+  const tab = (key, label, ic, href) => {
+    const a = h('a', { href, 'aria-current': key === active ? 'page' : null }, icon(ic), label);
+    if (key === active) requestAnimationFrame(() => a.scrollIntoView({ inline: 'center', block: 'nearest' })); // narrow screens
+    return a;
+  };
   return h('div', null,
     h('div', { class: 'page-head' },
       h('div', null, h('a', { class: 'crumb', href: '#/mirrors' }, 'میرورها', icon('back')),
@@ -805,7 +813,7 @@ function mirrorHead(m, active, ...actions) {
       tab('edit', 'تنظیمات', 'sliders', `#/mirrors/${q}`),
       tab('nginx', 'پیکربندی nginx', 'code', `#/mirrors/${q}/nginx`),
       h('span', { class: 'cut', 'aria-hidden': 'true' }),
-      tab('', 'فایل‌ها', 'folder', `#/files?mirror=${q}`),
+      tab('files', 'فایل‌ها', 'folder', `#/mirrors/${q}/files`),
       tab('', 'صف دانلود', 'download', `#/jobs?mirror=${q}`),
       tab('', 'درخواست‌ها', 'list', `#/requests?mirror=${q}`)));
 }
@@ -1537,8 +1545,8 @@ async function pageMirrorStats(ctx) {
     h('div', { class: 'grid grid-main' }, traffic,
       h('div', { class: 'stack' }, card('فضای دیسک', {}, diskBody), card('دانلود از مبدأ', { flush: true }, activeBody))),
     h('div', { class: 'grid grid-2' },
-      card('پربازدیدترین فایل‌ها', { flush: true, actions: h('a', { href: '#/files?sort=hits&mirror=' + q, class: 'btn sm ghost' }, 'همه') }, topBody),
-      card('آخرین فایل‌های ذخیره‌شده', { flush: true, actions: h('a', { href: '#/files?sort=recent&mirror=' + q, class: 'btn sm ghost' }, 'همه') }, recentBody)),
+      card('پربازدیدترین فایل‌ها', { flush: true, actions: h('a', { href: `#/mirrors/${q}/files?view=all&sort=hits`, class: 'btn sm ghost' }, 'همه') }, topBody),
+      card('آخرین فایل‌های ذخیره‌شده', { flush: true, actions: h('a', { href: `#/mirrors/${q}/files?view=all&sort=recent`, class: 'btn sm ghost' }, 'همه') }, recentBody)),
     h('div', { class: 'stack' },
       card('دانلودهای ناموفق', { flush: true, actions: h('a', { href: '#/jobs?status=failed&mirror=' + q, class: 'btn sm ghost' }, 'همه') }, failBody)));
 
@@ -1642,7 +1650,7 @@ async function pageMirrors(ctx) {
         h('div', null, h('b', null, fmtBytes(st.files_bytes)), `${fmtNum(st.files)} فایل`)),
       h('div', { class: 'mt-acts' },
         act(`#/mirrors/${q}`, 'sliders', 'تنظیمات'), act(`#/mirrors/${q}/nginx`, 'code', 'پیکربندی nginx'),
-        act(`#/files?mirror=${q}`, 'folder', 'فایل‌ها'), act(`#/jobs?mirror=${q}`, 'download', 'صف دانلود'), act(`#/requests?mirror=${q}`, 'list', 'درخواست‌ها'),
+        act(`#/mirrors/${q}/files`, 'folder', 'فایل‌ها'), act(`#/jobs?mirror=${q}`, 'download', 'صف دانلود'), act(`#/requests?mirror=${q}`, 'list', 'درخواست‌ها'),
         h('span', { class: 'spacer' }),
         waiting > 0 && h('span', { class: 'badge info' }, `${fmtNum(waiting)} در صف`),
         j.failed > 0 && h('a', { class: 'badge bad', href: '#/jobs?status=failed&mirror=' + q }, `${fmtNum(j.failed)} ناموفق`)));
@@ -2412,35 +2420,62 @@ async function pageRequests(ctx) {
 
 // ================================================================ files
 
-const FILE_SORTS = [['recent', 'جدیدترین'], ['hits', 'پربازدیدترین'], ['size', 'بزرگ‌ترین'], ['lru', 'کم‌استفاده‌ترین'],
-  ['check', 'نزدیک‌ترین بازبینی'], ['path', 'مسیر']];
+// Columns of the file manager: [sort key, label, class, first direction].
+const FILE_COLS = [['path', 'نام', '', 'asc'], ['size', 'حجم', 'num', 'desc'], ['hits', 'بازدید', 'num', 'desc'],
+  ['access', 'آخرین دسترسی', '', 'desc'], ['recent', 'دریافت', '', 'desc'], ['check', 'بازبینی بعدی', '', 'asc']];
 
+// pageFiles is the file manager. Folders show one directory at a time; the
+// flat view and a search list every file below the open directory.
 async function pageFiles(ctx) {
   ctx.title('فایل‌ها');
+  const fixed = ctx.params[0]; // opened from inside a mirror
   await loadMirrors();
   if (!state.mirrors.length) {
     replace(ctx.el, card(null, {}, h('div', { class: 'empty' }, 'ابتدا یک میرور بسازید')));
     return;
   }
-  const limit = 50;
+  if (fixed && !state.mirrors.some(m => m.id === fixed)) { go('/mirrors'); return; }
+  const limit = 100;
+  const cleanDir = (d) => { const t = (d || '').replace(/^\/+|\/+$/g, ''); return t ? `/${t}/` : '/'; };
   const st = {
-    mirror: ctx.query.get('mirror') || state.mirrors[0].id, sort: ctx.query.get('sort') || 'recent',
+    mirror: fixed || ctx.query.get('mirror') || state.mirrors[0].id, dir: cleanDir(ctx.query.get('dir')),
+    view: ctx.query.get('view') === 'all' ? 'all' : '', sort: ctx.query.get('sort') || 'path', order: ctx.query.get('order') || '',
     q: ctx.query.get('q') || '', offset: parseInt(ctx.query.get('offset'), 10) || 0,
   };
+  if (!FILE_COLS.some(c => c[0] === st.sort)) st.sort = 'path';
   if (!state.mirrors.some(m => m.id === st.mirror)) st.mirror = state.mirrors[0].id;
   const selected = new Set();
   const body = h('div');
+  const pathbar = h('div', { class: 'pathbar' });
   const bulk = h('div', { class: 'toolbar hidden' });
-  const sortSel = h('select', { class: 'input sm', 'aria-label': 'مرتب‌سازی', onchange: () => { st.sort = sortSel.value; st.offset = 0; refresh(); } },
-    FILE_SORTS.map(([v, l]) => h('option', { value: v, selected: st.sort === v }, l)));
-  const search = h('input', { class: 'input sm search ltr', type: 'search', placeholder: 'مسیر', value: st.q, 'aria-label': 'جستجو',
+  const search = h('input', { class: 'input sm search', type: 'search', placeholder: 'جستجو در این پوشه', value: st.q, 'aria-label': 'جستجو در این پوشه',
     oninput: debounce(() => { st.q = search.value.trim(); st.offset = 0; refresh(); }, 300) });
+  const views = segmented([['', 'پوشه‌ها'], ['all', 'همهٔ فایل‌ها']], st.view, (v) => { st.view = v; st.offset = 0; selected.clear(); refresh(); }, 'نمایش');
   const toolbar = h('div', null,
     h('div', { class: 'toolbar' },
-      mirrorSelect(st.mirror, (v) => { st.mirror = v; st.offset = 0; refresh(); }),
-      sortSel, search, h('span', { class: 'spacer' }),
+      !fixed && mirrorSelect(st.mirror, (v) => { st.mirror = v; open('/'); }),
+      views,
+      search, h('span', { class: 'spacer' }),
       btn('', { icon: 'refresh', size: 'sm', title: 'به‌روزرسانی', onclick: () => refresh() })),
-    bulk);
+    pathbar, bulk);
+
+  const params = (over) => {
+    const v = { ...st, ...over };
+    return { mirror: fixed ? '' : v.mirror, dir: v.dir === '/' ? '' : v.dir, view: v.view, sort: v.sort === 'path' ? '' : v.sort,
+      order: v.order, q: v.q, offset: v.offset || '' };
+  };
+  // open enters a folder in place; the back button leaves it again.
+  const open = (dir, view = st.view) => {
+    Object.assign(st, { dir, view, q: '', offset: 0 });
+    views.set(view);
+    search.value = '';
+    selected.clear();
+    setQuery(params(), true);
+    scroller().scrollTop = 0;
+    return refresh();
+  };
+  const dirLink = (dir, cls, kids, view = st.view) => h('a', { class: cls, href: '#' + parseHash().path + qs(params({ dir, view, q: '', offset: 0 })),
+    onclick: (e) => { if (e.ctrlKey || e.metaKey || e.shiftKey || e.button) return; e.preventDefault(); open(dir, view); } }, kids);
   const reconcileBtn = btn('همگام‌سازی با دیسک', { icon: 'scan', onclick: () => busy(reconcileBtn, async () => {
     try {
       const r = await POST('/mirrors/' + encodeURIComponent(st.mirror) + '/reconcile');
@@ -2467,13 +2502,14 @@ async function pageFiles(ctx) {
     });
   } });
 
-  replace(ctx.el,
-    h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'فایل‌ها'),
-      h('p', null, 'آنچه روی دیسک این سرور ذخیره شده است')),
-    h('span', { class: 'spacer' }), reconcileBtn, purgeBtn),
-    card(null, { flush: true, toolbar }, body));
-
   const mirror = () => state.mirrors.find(m => m.id === st.mirror);
+
+  replace(ctx.el,
+    fixed ? mirrorHead(mirror(), 'files', reconcileBtn, purgeBtn)
+      : h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'فایل‌ها'),
+        h('p', null, 'آنچه روی دیسک این سرور ذخیره شده است')),
+      h('span', { class: 'spacer' }), reconcileBtn, purgeBtn),
+    card(null, { flush: true, toolbar }, body));
 
   const act = async (kind, paths) => {
     if (kind === 'delete') {
@@ -2502,47 +2538,90 @@ async function pageFiles(ctx) {
       btn('لغو انتخاب', { size: 'sm', kind: 'ghost', onclick: () => { selected.clear(); refresh(); } }));
   };
 
-  const render = (data) => {
+  const renderPath = (summary) => {
+    const parts = st.dir.split('/').filter(Boolean);
+    const crumb = (label, dir, last) => last ? h('b', { 'aria-current': 'location' }, label) : dirLink(dir, null, label);
+    replace(pathbar,
+      h('nav', { class: 'crumbs', 'aria-label': 'مسیر پوشه' },
+        crumb([icon('server'), st.mirror], '/', !parts.length),
+        parts.map((p, i) => [h('i', { 'aria-hidden': 'true' }, '/'), crumb(p, '/' + parts.slice(0, i + 1).join('/') + '/', i === parts.length - 1)])),
+      h('span', { class: 'sum' }, summary));
+  };
+
+  const sortHead = ([key, label, cls, first]) => {
+    const on = st.sort === key;
+    const dir = on ? st.order || first : null;
+    return { cls, sort: dir, label: h('button', { type: 'button', class: ['sort', on && 'on', dir === 'asc' && 'asc'], onclick: () => {
+      const next = on ? (dir === 'asc' ? 'desc' : 'asc') : first;
+      st.sort = key; st.order = next === first ? '' : next; st.offset = 0;
+      refresh();
+    } }, label, icon('up')) };
+  };
+
+  const dash = () => h('span', { class: 'faint' }, '—');
+  const render = (data, flat) => {
     const m = mirror();
     const boxes = [];
-    const all = h('input', { type: 'checkbox', 'aria-label': 'انتخاب همه', onchange: () => {
+    const all = h('input', { type: 'checkbox', 'aria-label': 'انتخاب همهٔ فایل‌ها', onchange: () => {
       for (const b of boxes) { b.checked = all.checked; if (all.checked) selected.add(b.value); else selected.delete(b.value); }
       renderBulk();
     } });
-    const rows = data.files.map(f => {
-      const cb = h('input', { type: 'checkbox', value: f.path, checked: selected.has(f.path), 'aria-label': 'انتخاب',
-        onchange: () => { if (cb.checked) selected.add(f.path); else selected.delete(f.path); renderBulk(); } });
+    const folders = flat ? [] : data.folders;
+    const rows = folders.map(d => h('tr', null,
+      h('td', { class: 'sel' }),
+      h('td', { class: 'fname' }, dirLink(d.path, 'entry dir', [icon('folder'), h('span', { class: 'n' }, d.name)]),
+        h('span', { class: 'sub' }, `${fmtNum(d.files)} فایل`)),
+      h('td', { class: 'num' }, fmtBytes(d.bytes)),
+      h('td', { class: 'num' }, fmtNum(d.hits)),
+      h('td', null, d.last_access_at ? timeEl(d.last_access_at) : dash()),
+      h('td', null, timeEl(d.fetched_at)),
+      h('td', null, dash()),
+      h('td')));
+    if (!flat && st.dir !== '/') {
+      rows.unshift(h('tr', null, h('td', { class: 'sel' }),
+        h('td', { class: 'fname', colspan: 7 }, dirLink(cleanDir(st.dir.split('/').slice(0, -2).join('/')), 'entry up', [icon('up'), 'پوشهٔ بالاتر']))));
+    }
+    for (const f of data.files) {
+      const cut = f.path.lastIndexOf('/') + 1;
+      const cb = h('input', { type: 'checkbox', value: f.path, checked: selected.has(f.path), 'aria-label': 'انتخاب ' + f.path,
+        onchange: () => { if (cb.checked) selected.add(f.path); else selected.delete(f.path); all.checked = boxes.every(b => b.checked); renderBulk(); } });
       boxes.push(cb);
       const url = mirrorURL(m, f.path);
-      return h('tr', null,
+      rows.push(h('tr', null,
         h('td', { class: 'sel' }, cb),
-        h('td', { class: 'path' }, f.path, f.check_error && h('span', { class: 'err-text' }, 'بازبینی: ' + f.check_error)),
+        h('td', { class: 'fname' }, h('span', { class: 'entry' }, icon('file'), h('span', { class: 'n' }, f.path.slice(cut))),
+          flat && dirLink(f.path.slice(0, cut), 'sub in', f.path.slice(0, cut), ''),
+          f.check_error && h('span', { class: 'err-text' }, 'بازبینی: ' + f.check_error)),
         h('td', { class: 'num' }, fmtBytes(f.size)),
         h('td', { class: 'num' }, fmtNum(f.hits)),
-        h('td', null, f.last_access_at ? timeEl(f.last_access_at) : h('span', { class: 'faint' }, '—')),
+        h('td', null, f.last_access_at ? timeEl(f.last_access_at) : dash()),
         h('td', null, timeEl(f.fetched_at)),
         h('td', null, f.next_check_at ? timeEl(f.next_check_at) : h('span', { class: 'faint' }, 'هرگز')),
         h('td', { class: 'actions' },
           url && h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', class: 'btn sm ghost icon', title: 'باز کردن فایل' }, icon('external')),
           btn('', { icon: 'refresh', size: 'sm', kind: 'ghost', title: 'دانلود دوباره', onclick: () => act('refresh', [f.path]) }),
-          btn('', { icon: 'trash', size: 'sm', kind: 'ghost', title: 'حذف', onclick: () => act('delete', [f.path]) })));
-    });
+          btn('', { icon: 'trash', size: 'sm', kind: 'ghost', title: 'حذف', onclick: () => act('delete', [f.path]) }))));
+    }
     all.checked = boxes.length > 0 && boxes.every(b => b.checked);
-    replace(body, table(
-      [{ label: all, cls: 'sel' }, { label: 'مسیر' }, { label: 'حجم', cls: 'num' }, { label: 'بازدید', cls: 'num' },
-        { label: 'آخرین دسترسی' }, { label: 'دریافت' }, { label: 'بازبینی بعدی' }, { label: '' }],
-      rows, st.q ? 'فایلی با این مشخصات یافت نشد' : 'هنوز فایلی برای این میرور ذخیره نشده است'),
-    pager(data.total, st.offset, limit, (o) => { st.offset = o; refresh(); }));
+    const total = flat ? data.total : data.folder_count + data.file_count;
+    const empty = st.q ? 'فایلی با این مشخصات در این پوشه یافت نشد' : st.dir === '/' ? 'هنوز فایلی برای این میرور ذخیره نشده است' : 'این پوشه خالی است';
+    renderPath(flat ? `${fmtNum(total)} فایل`
+      : [data.folder_count && `${fmtNum(data.folder_count)} پوشه`, `${fmtNum(data.tree_files)} فایل`, fmtBytes(data.tree_bytes)].filter(Boolean).join(' · '));
+    replace(body, table([{ label: boxes.length ? all : '', cls: 'sel' }, ...FILE_COLS.map(sortHead), { label: '' }], total ? rows : [], empty),
+      total > limit && pager(total, st.offset, limit, (o) => { st.offset = o; scroller().scrollTop = 0; refresh(); }));
     renderBulk();
   };
 
   let seq = 0;
   const refresh = async () => {
-    setQuery({ mirror: st.mirror, sort: st.sort === 'recent' ? '' : st.sort, q: st.q, offset: st.offset || '' });
+    setQuery(params());
     const my = ++seq;
+    const flat = !!(st.view || st.q);
+    const p = { dir: st.dir, sort: st.sort, order: st.order, limit, offset: st.offset };
     try {
-      const data = await GET('/files' + qs({ mirror: st.mirror, sort: st.sort, q: st.q, limit, offset: st.offset }));
-      if (ctx.alive && my === seq) render(data);
+      const data = flat ? await GET('/files' + qs({ ...p, mirror: st.mirror, q: st.q }))
+        : await GET('/mirrors/' + encodeURIComponent(st.mirror) + '/files' + qs(p));
+      if (ctx.alive && my === seq) render(data, flat);
     } catch (e) { showError(e); }
   };
   await refresh();
