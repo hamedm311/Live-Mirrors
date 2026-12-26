@@ -82,6 +82,9 @@ const ICONS = {
   bell: 'M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0',
   bellOff: 'M13.7 21a2 2 0 0 1-3.4 0M18.6 13A17.9 17.9 0 0 1 18 8M6.3 6.3A5.9 5.9 0 0 0 6 8c0 7-3 9-3 9h14M18 8a6 6 0 0 0-9.3-5M2 2l20 20',
   send: 'M22 2 11 13M22 2l-7 20-4-9-9-4z',
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
+  back: 'M9 6l6 6-6 6',
+  swap: 'M20 8H5M9 4 5 8l4 4M4 16h15M15 12l4 4-4 4',
   bars: 'M4 20V12M10 20V4M16 20v-9M22 20H2',
 };
 
@@ -378,16 +381,15 @@ async function copyText(text) {
 const state = { me: null, mirrors: [], online: true, failed: 0, alerts: 0 };
 let current = null; // active page context
 
-const THEMES = ['auto', 'light', 'dark'];
-const THEME_LABEL = { auto: 'پوسته: خودکار', light: 'پوسته: روشن', dark: 'پوسته: تیره' };
-const THEME_ICON = { auto: 'auto', light: 'sun', dark: 'moon' };
-function theme() { return localStorage.getItem('lm_theme') || 'auto'; }
+// The page always carries the resolved theme, so the styles need one dark block.
+const darkMode = matchMedia('(prefers-color-scheme: dark)');
+function theme() { const t = localStorage.getItem('lm_theme'); return t === 'light' || t === 'dark' ? t : 'auto'; }
 function applyTheme() {
   const t = theme();
-  if (t === 'auto') document.documentElement.removeAttribute('data-theme');
-  else document.documentElement.setAttribute('data-theme', t);
+  document.documentElement.setAttribute('data-theme', t === 'auto' ? (darkMode.matches ? 'dark' : 'light') : t);
 }
 applyTheme();
+darkMode.addEventListener('change', applyTheme);
 
 function setOnline(on) {
   if (state.online === on) return;
@@ -400,13 +402,15 @@ function setOnline(on) {
 
 const NAV = [
   { path: '/', label: 'داشبورد', icon: 'grid' },
+  { label: 'سرویس' },
   { path: '/mirrors', label: 'میرورها', icon: 'server' },
-  { path: '/jobs', label: 'صف دانلود', icon: 'download', badge: ['nav-failed', 'دانلودهای ناموفق'] },
-  { path: '/requests', label: 'لاگ درخواست‌ها', icon: 'list' },
   { path: '/files', label: 'فایل‌ها', icon: 'folder' },
+  { path: '/jobs', label: 'صف دانلود', icon: 'download', badge: ['nav-failed', 'دانلودهای ناموفق'] },
+  { label: 'پایش' },
+  { path: '/requests', label: 'لاگ درخواست‌ها', icon: 'list' },
   { path: '/alerts', label: 'هشدارها', icon: 'bell', badge: ['nav-alerts', 'هشدارهای فعال'] },
-  { sep: true },
   { path: '/events', label: 'رویدادها', icon: 'activity' },
+  { label: 'مدیریت' },
   { path: '/audit', label: 'گزارش ممیزی', icon: 'shield' },
   { path: '/settings', label: 'تنظیمات', icon: 'sliders' },
 ];
@@ -462,7 +466,7 @@ function route() {
   const el = clear(document.getElementById('page'));
   const ctx = makeContext(el, match.params, query);
   current = ctx;
-  window.scrollTo(0, 0);
+  scroller().scrollTop = 0;
   Promise.resolve(match.page(ctx)).catch((e) => {
     if (!ctx.alive) return;
     if (e instanceof ApiError && e.status === 401) return;
@@ -476,11 +480,7 @@ function makeContext(el, params, query) {
     el, params, query, alive: true,
     onDispose(fn) { cleanups.push(fn); },
     dispose() { ctx.alive = false; cleanups.forEach(fn => { try { fn(); } catch { /* ignore */ } }); },
-    title(t) {
-      const top = document.getElementById('top-title');
-      if (top) top.textContent = t;
-      document.title = t + ' · LiveMirror';
-    },
+    title(t) { document.title = t + ' · LiveMirror'; },
     // poll runs fn now and then every ms while the page is open; hidden tabs pause.
     poll(fn, ms) {
       let timer = null;
@@ -530,6 +530,7 @@ function renderLogin(notice) {
     await busy(submit, async () => {
       try {
         await POST('/auth/login', { username: userIn.value.trim(), password: passIn.value, code: codeIn.value.trim() }, { auth: true });
+        scene.dispose();
         await boot();
       } catch (err) {
         const needCode = err.body && err.body.totp_required;
@@ -555,21 +556,42 @@ function renderLogin(notice) {
     codeIn = h('input', { class: 'input ltr', name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 6, pattern: '[0-9]*' })),
   submit = btn('ورود', { kind: 'primary', type: 'submit' }));
 
-  replace(app, h('div', { class: 'login-wrap' }, h('div', { class: 'login-card' },
-    brand(),
-    h('h1', null, 'ورود به پنل مدیریت'),
-    h('p', { class: 'muted small' }, 'میرور هوشمند فایل با کش تدریجی'),
-    form)));
+  const scene = loginScene();
+  replace(app, h('div', { class: 'login' },
+    h('main', { class: 'login-panel' }, brand(),
+      h('div', { class: 'login-form' }, h('h1', null, 'ورود به پنل مدیریت'),
+        h('p', null, 'با حساب مدیر همین سرور وارد شوید'), form)),
+    scene));
   document.title = 'ورود · LiveMirror';
   userIn.focus();
 }
 
+// The login picture explains the product: the first request comes from the
+// origin, the next ones from this server. It is a drawing, not live data.
+function loginScene() {
+  const flow = flowMap({ height: 380 });
+  flow.set({ plain: true, share: 0.86,
+    origins: [5, 9, 3].map((v, i) => ({ id: 'o' + i, value: v })),
+    users: [4, 7, 9, 5, 3].map((v, i) => ({ id: 'u' + i, value: v })) });
+  let n = 0;
+  const timer = setInterval(() => {
+    if (document.hidden) return;
+    n++;
+    flow.pulse({ origin: 'o' + (n % 3), user: 'u' + ((n * 2) % 5), hit: n % 4 !== 0 });
+  }, 900);
+  const el = h('div', { class: 'login-scene on-dark', 'aria-hidden': 'true' },
+    h('p', { class: 'say' }, 'بار اول از ', h('i', null, 'مبدأ'), '، دفعه‌های بعد از ', h('em', null, 'همین سرور')), flow);
+  el.dispose = () => { clearInterval(timer); flow.dispose(); };
+  return el;
+}
+
+// Two roads in from the origin, one road out to the users.
 function brand() {
   return h('div', { class: 'brand' },
-    svg('svg', { class: 'brand-mark', viewBox: '0 0 32 32', 'aria-hidden': 'true' },
-      svg('rect', { class: 'bm-tile', width: 32, height: 32, rx: 8 }),
-      svg('path', { class: 'bm-lines', d: 'M9 11h14M9 16h14M9 21h9', fill: 'none', 'stroke-width': 2.6, 'stroke-linecap': 'round' }),
-      svg('circle', { class: 'bm-dot', cx: 23, cy: 21, r: 2.6 })),
+    svg('svg', { class: 'brand-mark', viewBox: '0 0 34 34', fill: 'none', 'stroke-width': 3, 'stroke-linecap': 'round', 'aria-hidden': 'true' },
+      svg('path', { class: 'bm-in', d: 'M31 6c-7 0-6 11-14 11' }),
+      svg('path', { class: 'bm-out', d: 'M31 28c-7 0-6-11-14-11M17 17H3' }),
+      svg('circle', { class: 'bm-core', cx: 17, cy: 17, r: 4.5 })),
     h('div', null, h('b', null, 'LiveMirror'), h('small', null, 'پنل مدیریت میرور')));
 }
 
@@ -579,43 +601,90 @@ function renderShell() {
   const app = document.getElementById('app');
   app.className = '';
   app.removeAttribute('aria-busy');
-  let shell, themeBtn;
-  const nav = h('nav', { class: 'nav', 'aria-label': 'منوی اصلی' }, NAV.map(n => n.sep
-    ? h('div', { class: 'nav-sep', role: 'separator' })
+  const nav = h('nav', { class: 'nav', 'aria-label': 'منوی اصلی' }, NAV.map(n => n.label && !n.path
+    ? h('div', { class: 'nav-label' }, n.label)
     : h('a', { href: '#' + n.path, 'data-path': n.path }, icon(n.icon), n.label,
       n.badge && h('span', { class: 'count hidden', id: n.badge[0], title: n.badge[1] }))));
-
-  const updateThemeBtn = () => {
-    replace(themeBtn, icon(THEME_ICON[theme()]));
-    themeBtn.title = THEME_LABEL[theme()];
-    themeBtn.setAttribute('aria-label', THEME_LABEL[theme()]);
-  };
-  themeBtn = btn('', { icon: 'auto', kind: 'ghost', onclick: () => {
-    const t = THEMES[(THEMES.indexOf(theme()) + 1) % THEMES.length];
+  const themeSeg = segmented([['light', 'روشن', 'sun'], ['auto', 'خودکار', 'auto'], ['dark', 'تیره', 'moon']], theme(), (t) => {
     localStorage.setItem('lm_theme', t);
     applyTheme();
-    updateThemeBtn();
-    if (current && current.onTheme) current.onTheme();
-  } });
-  updateThemeBtn();
-
-  shell = h('div', { class: 'shell' },
-    h('aside', { class: 'sidebar' }, brand(), nav,
-      h('div', { class: 'sidebar-foot' },
-        h('div', null, h('span', { class: 'live-dot', 'aria-hidden': 'true' }), h('span', { id: 'live-text' }, 'متصل')),
-        h('div', { class: 'ltr' }, 'v' + (state.me.version || '').replace(/^v/, '')))),
-    h('div', { class: 'main' },
-      h('header', { class: 'topbar' },
-        btn('', { icon: 'menu', kind: 'ghost', title: 'منو', onclick: () => shell.classList.toggle('nav-open') }),
-        h('h1', { id: 'top-title' }, ''),
-        h('span', { class: 'spacer' }),
-        themeBtn,
-        h('a', { href: '#/settings', class: 'btn ghost', title: 'حساب کاربری' }, icon('key'), h('span', { class: 'ltr' }, state.me.user)),
-        btn('خروج', { icon: 'logout', kind: 'ghost', onclick: logout })),
-      h('main', { class: 'content', id: 'page', tabindex: '-1' })));
-  shell.querySelector('.topbar .btn').classList.add('menu-btn');
+  }, 'پوستهٔ پنل');
+  const toggle = (open) => shell.classList.toggle('nav-open', open);
+  const user = state.me.user || '';
+  const shell = h('div', { class: 'shell' },
+    h('div', { class: 'mbar on-dark' }, btn('', { icon: 'menu', kind: 'ghost', title: 'منو', onclick: () => toggle(true) }), brand(),
+      h('span', { class: 'spacer' }), btn('', { icon: 'search', kind: 'ghost', title: 'جستجو', onclick: openPalette })),
+    h('div', { class: 'scrim', onclick: () => toggle(false) }),
+    h('aside', { class: 'sidebar on-dark' }, brand(),
+      h('button', { class: 'finder', type: 'button', onclick: openPalette }, icon('search'), 'رفتن به…', h('kbd', null, 'Ctrl K')),
+      nav,
+      h('div', { class: 'side-foot' }, themeSeg,
+        h('div', { class: 'me' },
+          h('a', { class: 'avatar', href: '#/settings', title: 'حساب کاربری' }, user.slice(0, 1) || '?'),
+          h('div', { class: 'who' }, h('span', { class: 'ltr' }, user),
+            h('div', null, h('span', { class: 'live-dot', 'aria-hidden': 'true' }), h('span', { id: 'live-text' }, 'متصل'),
+              h('span', { class: 'ltr' }, 'v' + (state.me.version || '').replace(/^v/, '')))),
+          btn('', { icon: 'logout', kind: 'ghost', size: 'sm', title: 'خروج', onclick: logout })))),
+    h('div', { class: 'main', id: 'scroller' }, h('main', { class: 'content', id: 'page', tabindex: '-1' })));
   replace(app, shell);
 }
+
+function scroller() { return document.getElementById('scroller') || document.documentElement; }
+
+// ---- finder: every page and every mirror, from the keyboard
+
+function openPalette() {
+  if (!state.me || document.querySelector('dialog[open]')) return;
+  document.querySelector('.shell')?.classList.remove('nav-open');
+  const items = NAV.filter(n => n.path).map(n => ({ label: n.label, icon: n.icon, path: n.path, note: 'صفحه' }));
+  const addMirrors = () => {
+    for (const m of state.mirrors) {
+      const p = '/mirrors/' + encodeURIComponent(m.id);
+      const keys = [m.id, ...m.domains, m.origin].join(' ');
+      items.push({ label: m.id, icon: 'bars', path: p + '/stats', note: 'آمار میرور', keys },
+        { label: m.id, icon: 'sliders', path: p, note: 'تنظیمات میرور', keys },
+        { label: m.id, icon: 'code', path: p + '/nginx', note: 'پیکربندی nginx', keys });
+    }
+  };
+  items.push({ label: 'میرور جدید', icon: 'plus', path: '/mirrors/new', note: 'ساخت' });
+  let shown = [], at = 0;
+  const list = h('ul', { role: 'listbox', id: 'pal-list', 'aria-label': 'نتیجه‌ها' });
+  const input = h('input', { type: 'text', placeholder: 'نام صفحه، میرور یا دامنه', 'aria-label': 'رفتن به', role: 'combobox',
+    'aria-expanded': 'true', 'aria-controls': 'pal-list', autocomplete: 'off', spellcheck: 'false' });
+  const dlg = h('dialog', { class: 'modal palette', 'aria-label': 'رفتن به' }, h('div', { class: 'pal-in' }, icon('search'), input), list);
+  const close = () => { dlg.close(); dlg.remove(); };
+  const pick = (it) => { if (!it) return; close(); go(it.path); };
+  const mark = (i) => {
+    at = Math.max(0, Math.min(shown.length - 1, i));
+    [...list.children].forEach((li, k) => li.setAttribute('aria-selected', String(k === at)));
+    if (shown.length) { list.children[at].scrollIntoView({ block: 'nearest' }); input.setAttribute('aria-activedescendant', 'pal-' + at); }
+  };
+  const render = () => {
+    const words = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    shown = items.filter(it => { const t = (it.label + ' ' + it.note + ' ' + (it.keys || '')).toLowerCase(); return words.every(w => t.includes(w)); }).slice(0, 40);
+    replace(list, shown.length ? shown.map((it, i) => h('li', { role: 'option', id: 'pal-' + i, onclick: () => pick(it), onmousemove: () => at !== i && mark(i) },
+      icon(it.icon), h('span', null, it.label), h('small', null, it.note))) : h('div', { class: 'empty slim' }, 'چیزی پیدا نشد'));
+    mark(0);
+  };
+  input.addEventListener('input', render);
+  dlg.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); mark(at + 1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); mark(at - 1); }
+    else if (e.key === 'Enter') { e.preventDefault(); pick(shown[at]); }
+  });
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
+  document.body.append(dlg);
+  dlg.showModal();
+  if (state.mirrors.length) addMirrors(); else loadMirrors().then(() => { addMirrors(); if (dlg.open) render(); }).catch(() => {});
+  render();
+  input.focus();
+}
+
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === 'KeyK' && state.me) { e.preventDefault(); openPalette(); }
+  else if (e.key === 'Escape') document.querySelector('.shell')?.classList.remove('nav-open');
+});
 
 async function logout() {
   try { await POST('/auth/logout'); } catch { /* ignore */ }
@@ -657,7 +726,7 @@ async function boot() {
     state.me = await GET('/auth/me', { auth: true });
   } catch (e) {
     if (e.status === 401 || e.status === 403) { renderLogin(e.status === 403 ? translateError(e.message) : ''); return; }
-    replace(document.getElementById('app'), h('div', { class: 'login-wrap' },
+    replace(document.getElementById('app'), h('div', { class: 'on-dark' },
       h('div', { class: 'alert bad' }, 'ارتباط با سرور برقرار نشد. ', btn('تلاش دوباره', { size: 'sm', onclick: boot }))));
     return;
   }
@@ -680,6 +749,15 @@ function card(title, opts, ...body) {
     h('div', { class: ['card-body', opts.flush && 'flush'] }, body));
 }
 
+// section is one block of a settings page: its name and what it does on one
+// side, the controls on the other.
+function section(title, opts, ...body) {
+  opts = opts || {};
+  return h('section', { class: 'fsec' },
+    h('div', { class: 'fsec-side' }, h('h2', null, title), opts.sub && h('p', null, opts.sub), opts.actions),
+    card(null, { flush: opts.flush }, body));
+}
+
 function table(cols, rows, empty = 'موردی یافت نشد') {
   if (!rows.length) return h('div', { class: 'empty' }, empty);
   return h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
@@ -690,6 +768,46 @@ function table(cols, rows, empty = 'موردی یافت نشد') {
 function field(label, input, hint, opts = {}) {
   return h('label', { class: ['field', opts.full && 'full'] }, h('span', null, label), input,
     hint && h('span', { class: 'hint' }, hint));
+}
+
+// segmented shows a few choices side by side: [value, label, icon?]. With an
+// icon the label becomes the tooltip. count(value, n) puts a number on one.
+function segmented(options, value, onchange, label) {
+  const el = h('div', { class: 'seg', role: 'group', 'aria-label': label });
+  const set = (v) => { for (const b of el.children) b.setAttribute('aria-pressed', String(b.dataset.v === v)); };
+  for (const [v, l, ic] of options) {
+    el.append(h('button', { type: 'button', 'data-v': v, title: ic && l, 'aria-label': ic && l, onclick: () => { set(v); onchange(v); } },
+      ic ? icon(ic) : l, h('span', { class: 'n' })));
+  }
+  el.set = set;
+  el.count = (v, n, hot) => {
+    const b = [...el.children].find(x => x.dataset.v === v);
+    if (!b) return;
+    b.lastChild.textContent = n ? fmtNum(n) : '';
+    b.lastChild.classList.toggle('hot', !!(hot && n));
+  };
+  set(value);
+  return el;
+}
+
+// mirrorHead is the shared top of every page about one mirror.
+function mirrorHead(m, active, ...actions) {
+  const q = encodeURIComponent(m.id);
+  const tab = (key, label, ic, href) => h('a', { href, 'aria-current': key === active ? 'page' : null }, icon(ic), label);
+  return h('div', null,
+    h('div', { class: 'page-head' },
+      h('div', null, h('a', { class: 'crumb', href: '#/mirrors' }, 'میرورها', icon('back')),
+        h('h1', null, h('span', { class: 'ltr' }, m.id)),
+        h('p', { class: 'route' }, m.domains.map(d => h('span', { class: 'ltr' }, d)), icon('swap'), h('span', { class: 'ltr faint' }, m.origin))),
+      h('span', { class: 'spacer' }), actions),
+    h('nav', { class: 'tabs', 'aria-label': 'بخش‌های میرور' },
+      tab('stats', 'آمار', 'bars', `#/mirrors/${q}/stats`),
+      tab('edit', 'تنظیمات', 'sliders', `#/mirrors/${q}`),
+      tab('nginx', 'پیکربندی nginx', 'code', `#/mirrors/${q}/nginx`),
+      h('span', { class: 'cut', 'aria-hidden': 'true' }),
+      tab('', 'فایل‌ها', 'folder', `#/files?mirror=${q}`),
+      tab('', 'صف دانلود', 'download', `#/jobs?mirror=${q}`),
+      tab('', 'درخواست‌ها', 'list', `#/requests?mirror=${q}`)));
 }
 
 function pager(total, offset, limit, onPage) {
@@ -726,94 +844,244 @@ function mirrorURL(m, path) {
   return (m.tls_cert ? 'https://' : 'http://') + m.domains[0] + path;
 }
 
+// ================================================================ live flow map
+
+// flowMap draws origins on the right, this server's disk in the middle and
+// users on the left. Ribbon widths follow bytes; pulse() sends one light along
+// the road a real request took.
+let flowSeq = 0;
+function flowMap({ height = 330 } = {}) {
+  const wrap = h('div', { class: 'flow' });
+  const uid = 'flow' + (++flowSeq);
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+  let data = null, width = 0, geo = null, key = '';
+
+  const draw = () => {
+    if (!data) return;
+    const W = Math.floor(wrap.clientWidth - 2 * parseFloat(getComputedStyle(wrap).paddingLeft || 0));
+    if (W < 200 || W === width) return;
+    width = W;
+    const small = W < 640;
+    const plain = data.plain;
+    const H = small ? 270 : height;
+    const R = small ? 56 : 84, sw = small ? 9 : 12;
+    const lab = plain ? 12 : small ? 86 : Math.min(230, W * 0.2);
+    const cx = W / 2, cy = H / 2 + (plain ? 0 : 8);
+    const lim = small ? 4 : 6;
+    const origins = data.origins.slice(0, lim), users = data.users.slice(0, lim);
+    const chars = Math.floor((lab - 14) / 7.4);
+    const cut = (s) => s.length > chars ? s.slice(0, chars - 1) + '…' : s;
+    const root = svg('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': data.label || 'جریان ترافیک' });
+    const grad = (id, x1, x2, a, b) => svg('linearGradient', { id, gradientUnits: 'userSpaceOnUse', x1, x2, y1: 0, y2: 0 },
+      svg('stop', { offset: 0, class: a }), svg('stop', { offset: 1, class: b }));
+    root.append(svg('defs', null, grad(uid + 'i', W - lab, cx + R, 's-in-0', 's-in-1'), grad(uid + 'o', cx - R, lab, 's-out-0', 's-out-1')));
+    const layer = svg('g');
+    geo = { layer, in: new Map(), out: new Map(), H };
+
+    const side = (list, dir) => {
+      const n = list.length, x = dir > 0 ? W - lab : lab;
+      const step = Math.min(plain ? 74 : 50, (H - 64) / Math.max(1, n));
+      const fan = Math.min(20, 104 / Math.max(1, n)) * Math.PI / 180;
+      const max = Math.max(1, ...list.map(d => d.value));
+      list.forEach((d, i) => {
+        const k = i - (n - 1) / 2;
+        const y = cy + k * step;
+        const ex = cx + dir * Math.cos(k * fan) * (R + sw / 2 + 5), ey = cy + Math.sin(k * fan) * (R + sw / 2 + 5);
+        const mid = (x + ex) / 2;
+        const p = dir > 0 ? `M${x},${y}C${mid},${y} ${mid},${ey} ${ex},${ey}` : `M${ex},${ey}C${mid},${ey} ${mid},${y} ${x},${y}`;
+        root.append(svg('path', { class: 'rib', d: p, stroke: `url(#${uid}${dir > 0 ? 'i' : 'o'})`, 'stroke-width': (1.5 + 16 * d.value / max).toFixed(1) }));
+        const node = svg('circle', { class: ['node', dir > 0 ? 'in' : 'out'], cx: x, cy: y, r: 5 });
+        const g = svg(d.href ? 'a' : 'g', { href: d.href }, node);
+        if (!plain) {
+          const tx = x + dir * 14, anchor = dir > 0 ? 'start' : 'end';
+          g.append(svg('text', { class: ['lbl', !d.fa && 'mono'], x: tx, y: y - (d.sub ? 3 : -4), 'text-anchor': anchor }, cut(d.label || d.id), svg('title', null, d.label || d.id)));
+          if (d.sub) g.append(svg('text', { class: 'sub', x: tx, y: y + 13, 'text-anchor': anchor }, d.sub));
+        }
+        (dir > 0 ? geo.in : geo.out).set(d.id, { p, node, len: 0 });
+        geo.nodes = (geo.nodes || []).concat(g);
+      });
+      if (!plain) root.append(svg('text', { class: 'cols', x: x + dir * 14, y: cy - (n - 1) / 2 * step - 28, 'text-anchor': dir > 0 ? 'start' : 'end' }, dir > 0 ? 'مبدأها' : 'کاربران اخیر'));
+    };
+    side(origins, 1);
+    side(users, -1);
+    root.append(layer);
+    root.append(...(geo.nodes || []));
+
+    // Ring: the share of traffic that did not need the origin.
+    const share = data.share;
+    root.append(svg('circle', { class: 'ring-bg', cx, cy, r: R, 'stroke-width': sw }));
+    if (share !== null && share !== undefined) {
+      const len = 2 * Math.PI * R, gap = share > 0 && share < 1 ? 4 : 0;
+      const arc = (cls, from, part) => part > 0 && svg('circle', { class: cls, cx, cy, r: R, 'stroke-width': sw, transform: `rotate(${-90 + from * 360} ${cx} ${cy})`,
+        'stroke-dasharray': `${Math.max(1.5, part * len - gap)} ${len}` });
+      append(root, [arc('ring-hit', 0, share), arc('ring-miss', share, 1 - share)]);
+    }
+    if (plain) root.append(svg('g', { transform: `translate(${cx - 22} ${cy - 22}) scale(1.85)`, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, svg('path', { d: ICONS.server })));
+    else {
+      root.append(svg('text', { class: 'big', x: cx, y: cy + (small ? 2 : 4), 'text-anchor': 'middle', 'font-size': small ? 22 : 34 }, share === null || share === undefined ? '—' : fmtPct(share)));
+      root.append(svg('text', { class: 'sub', x: cx, y: cy + (small ? 20 : 28), 'text-anchor': 'middle' }, share === null || share === undefined ? 'بدون ترافیک' : 'از دیسک تحویل شد'));
+    }
+    replace(wrap, root);
+  };
+
+  const beam = (d, cls, delay, ms) => {
+    const p = svg('path', { class: ['beam', cls], d, pathLength: 100 });
+    geo.layer.append(p);
+    const an = p.animate([{ strokeDashoffset: 14 }, { strokeDashoffset: -102 }], { duration: ms, delay, easing: 'cubic-bezier(.45,.05,.35,1)', fill: 'both' });
+    an.onfinish = () => p.remove();
+  };
+
+  wrap.set = (next) => {
+    const k = JSON.stringify(next);
+    if (k === key) return;
+    key = k; data = next; width = 0;
+    draw();
+  };
+  wrap.pulse = ({ origin, user, hit, err, delay = 0 }) => {
+    if (!geo || calm.matches || geo.layer.childElementCount > 40) return;
+    const from = geo.in.get(origin) || geo.in.get('other'), to = geo.out.get(user);
+    const cls = err ? 'err' : hit ? 'hit' : 'miss';
+    if (!hit && from) beam(from.p, cls, delay, 800);
+    if (to) beam(to.p, cls, delay + (!hit && from ? 620 : 0), 900);
+  };
+  const ro = new ResizeObserver(() => draw());
+  ro.observe(wrap);
+  wrap.dispose = () => ro.disconnect();
+  return wrap;
+}
+
 // ================================================================ chart
 
-// Stacked daily bars: series 1 = served from disk, series 2 = fetched from origin.
+// smoothPath is a monotone cubic through the points: it never overshoots, so
+// a quiet day next to a busy one is not drawn below zero.
+function smoothPath(pts) {
+  const n = pts.length;
+  if (!n) return '';
+  if (n === 1) return `M${pts[0][0]},${pts[0][1]}`;
+  const dx = [], m = [], t = [];
+  for (let i = 0; i < n - 1; i++) { dx[i] = pts[i + 1][0] - pts[i][0]; m[i] = (pts[i + 1][1] - pts[i][1]) / dx[i]; }
+  t[0] = m[0]; t[n - 1] = m[n - 2];
+  for (let i = 1; i < n - 1; i++) t[i] = m[i - 1] * m[i] <= 0 ? 0 : 2 * m[i - 1] * m[i] / (m[i - 1] + m[i]);
+  let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+  for (let i = 0; i < n - 1; i++) {
+    const w = dx[i] / 3;
+    d += `C${(pts[i][0] + w).toFixed(1)},${(pts[i][1] + t[i] * w).toFixed(1)} ${(pts[i + 1][0] - w).toFixed(1)},${(pts[i + 1][1] - t[i + 1] * w).toFixed(1)} ${pts[i + 1][0].toFixed(1)},${pts[i + 1][1].toFixed(1)}`;
+  }
+  return d;
+}
+
+function fadeGradient(id, cls, y1, y2, from = 0.42, to = 0.03) {
+  return svg('linearGradient', { id, gradientUnits: 'userSpaceOnUse', x1: 0, x2: 0, y1, y2 },
+    svg('stop', { offset: 0, class: cls, 'stop-opacity': from }), svg('stop', { offset: 1, class: cls, 'stop-opacity': to }));
+}
+
+// Mirrored daily areas on one scale: above the line what this server
+// delivered from disk, below it what had to come from the origin.
+let chartSeq = 0;
 function trafficChart(days) {
   const wrap = h('div', { class: 'chart' });
   const tip = h('div', { class: 'tooltip hidden', role: 'status' });
+  const uid = 'chart' + (++chartSeq);
   let width = 0;
 
   const draw = () => {
     const W = Math.max(280, Math.floor(wrap.clientWidth || 600));
     if (W === width) return;
     width = W;
-    const H = 240, ml = 64, mr = 8, mt = 12, mb = 28;
+    const H = 300, ml = 66, mr = 14, mt = 14, mb = 30;
     const pw = W - ml - mr, ph = H - mt - mb;
-    const totals = days.map(d => d.a + d.b);
-    const { max, ticks, unit } = niceBytesScale(Math.max(...totals, 0));
-    const y = v => mt + ph - (v / max) * ph;
-    const band = pw / days.length;
-    const bw = Math.max(4, Math.min(28, band * 0.6));
-    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img',
-      'aria-label': 'نمودار ترافیک روزانه: تحویل از دیسک و دریافت از مبدأ' });
+    const maxA = Math.max(...days.map(d => d.a), 0), maxB = Math.max(...days.map(d => d.b), 0);
+    const { ticks, unit } = niceBytesScale(maxA + maxB);
+    const step = ticks[1];
+    const up = Math.max(1, Math.ceil(maxA / step)), down = maxB > 0 ? Math.ceil(maxB / step) : 0;
+    const per = ph / (up + down);
+    const zero = mt + up * per;
+    const y = v => zero - (v / step) * per;
+    const x = i => ml + (days.length > 1 ? pw * i / (days.length - 1) : pw / 2);
+    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', tabindex: 0,
+      'aria-label': 'نمودار ترافیک روزانه: بالا تحویل از دیسک، پایین دریافت از مبدأ. با کلیدهای چپ و راست روزها را ببینید' });
+    root.append(svg('defs', null, fadeGradient(uid + 'a', 'g1', mt, zero), fadeGradient(uid + 'b', 'g2', H - mb, zero)));
 
     const axis = svg('g', { class: 'axis' });
-    for (const t of ticks) {
-      root.append(svg('line', { class: t === 0 ? 'baseline' : 'gridline', x1: ml, x2: W - mr, y1: y(t), y2: y(t) }));
-      axis.append(svg('text', { x: ml - 8, y: y(t) + 4, 'text-anchor': 'end' }, t === 0 ? '0' : fmtTick(t, unit)));
+    for (let k = -down; k <= up; k++) {
+      const yy = zero - k * per;
+      root.append(svg('line', { class: k ? 'gridline' : 'baseline', x1: ml, x2: W - mr, y1: yy, y2: yy }));
+      axis.append(svg('text', { x: ml - 10, y: yy + 4, 'text-anchor': 'end' }, k ? fmtTick(Math.abs(k) * step, unit) : '0'));
     }
-    const every = Math.max(1, Math.ceil(46 / band));
+    const every = Math.max(1, Math.ceil(days.length * 58 / pw));
     days.forEach((d, i) => {
       if ((days.length - 1 - i) % every) return;
-      axis.append(svg('text', { class: 'day', x: ml + band * i + band / 2, y: H - 8, 'text-anchor': 'middle' }, shortDay(d.day)));
+      axis.append(svg('text', { class: 'day', x: x(i), y: H - 8, 'text-anchor': i === days.length - 1 ? 'end' : 'middle' }, shortDay(d.day)));
     });
     root.append(axis);
 
-    const hover = svg('rect', { class: 'hover-band', y: mt, height: ph, width: band, x: 0, rx: 4 });
-    root.append(hover);
+    const area = (cls, id, vals) => {
+      const line = smoothPath(vals.map((v, i) => [x(i), y(v)]));
+      root.append(svg('path', { d: `${line}L${x(days.length - 1)},${zero}L${x(0)},${zero}Z`, fill: `url(#${id})` }));
+      root.append(svg('path', { class: ['line', cls], d: line }));
+    };
+    area('s1', uid + 'a', days.map(d => d.a));
+    if (maxB > 0) area('s2', uid + 'b', days.map(d => -d.b));
 
-    days.forEach((d, i) => {
-      const x = ml + band * i + (band - bw) / 2;
-      const gap = d.a > 0 && d.b > 0 ? 2 : 0;
-      const ha = d.a > 0 ? Math.max(1, y(0) - y(d.a)) : 0;
-      const hb = d.b > 0 ? Math.max(1, y(0) - y(d.b)) : 0;
-      if (ha) root.append(svg('path', { class: 's1', d: barPath(x, y(0) - ha, bw, ha, hb ? 0 : 4) }));
-      if (hb) root.append(svg('path', { class: 's2', d: barPath(x, y(0) - ha - gap - hb, bw, hb, 4) }));
+    const cross = svg('line', { class: 'cross', y1: mt, y2: H - mb });
+    const p1 = svg('circle', { class: 'pt s1', r: 5 }), p2 = svg('circle', { class: 'pt s2', r: 5 });
+    root.append(cross, p1, p2);
+    let at = -1;
+    const show = (i) => {
+      i = Math.max(0, Math.min(days.length - 1, i));
+      if (i === at) return;
+      at = i;
+      const d = days[i];
+      cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i));
+      p1.setAttribute('cx', x(i)); p1.setAttribute('cy', y(d.a));
+      p2.setAttribute('cx', x(i)); p2.setAttribute('cy', y(-d.b));
+      for (const e of [cross, p1]) e.classList.add('on');
+      p2.classList.toggle('on', d.b > 0);
+      replace(tip, h('div', { class: 't-title' }, longDay(d.day)),
+        h('div', { class: 't-row' }, dot(true), 'از دیسک', h('b', null, fmtBytes(d.a))),
+        h('div', { class: 't-row' }, dot(false), 'از مبدأ', h('b', null, fmtBytes(d.b))),
+        h('div', { class: 't-row faint' }, `${fmtNum(d.hits + d.misses)} درخواست`, h('b', null, d.a + d.b ? fmtPct(d.a / (d.a + d.b)) + ' از دیسک' : '')));
+      tip.classList.remove('hidden');
+      const tw = tip.offsetWidth;
+      let left = x(i) + 16;
+      if (left + tw > W) left = x(i) - 16 - tw;
+      tip.style.left = Math.max(0, left) + 'px';
+      tip.style.top = mt + 'px';
+    };
+    const hide = () => { at = -1; for (const e of [cross, p1, p2]) e.classList.remove('on'); tip.classList.add('hidden'); };
+    root.addEventListener('pointermove', (e) => {
+      const px = (e.clientX - root.getBoundingClientRect().left) * W / root.getBoundingClientRect().width;
+      show(Math.round((px - ml) / pw * (days.length - 1)));
     });
-
-    days.forEach((d, i) => {
-      const hit = svg('rect', { class: 'hit', x: ml + band * i, y: mt, width: band, height: ph + mb, tabindex: 0,
-        'aria-label': `${longDay(d.day)}: از دیسک ${fmtBytes(d.a)}، از مبدأ ${fmtBytes(d.b)}` });
-      const show = () => {
-        hover.setAttribute('x', ml + band * i);
-        hover.classList.add('on');
-        replace(tip,
-          h('div', { class: 't-title' }, longDay(d.day)),
-          h('div', { class: 't-row' }, tag('HIT'), 'از دیسک', h('b', null, fmtBytes(d.a))),
-          h('div', { class: 't-row faint' }, h('span', null, `${fmtNum(d.hits)} درخواست`)),
-          h('div', { class: 't-row' }, tag('MISS'), 'از مبدأ', h('b', null, fmtBytes(d.b))),
-          h('div', { class: 't-row faint' }, h('span', null, `${fmtNum(d.misses)} درخواست`)),
-          h('div', { class: 't-row' }, 'مجموع', h('b', null, fmtBytes(d.a + d.b))));
-        tip.classList.remove('hidden');
-        const cx = ml + band * i + band / 2;
-        const tw = tip.offsetWidth;
-        let left = cx + 14;
-        if (left + tw > W) left = cx - 14 - tw;
-        tip.style.left = Math.max(0, left) + 'px';
-        tip.style.top = mt + 'px';
-      };
-      const hide = () => { hover.classList.remove('on'); tip.classList.add('hidden'); };
-      hit.addEventListener('mouseenter', show);
-      hit.addEventListener('focus', show);
-      hit.addEventListener('mouseleave', hide);
-      hit.addEventListener('blur', hide);
-      root.append(hit);
+    root.addEventListener('pointerleave', hide);
+    root.addEventListener('blur', hide);
+    root.addEventListener('focus', () => { if (root.matches(':focus-visible')) show(days.length - 1); });
+    root.addEventListener('keydown', (e) => {
+      const move = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+      if (move) { e.preventDefault(); show(at < 0 ? days.length - 1 : at + move); }
     });
     replace(wrap, root, tip);
   };
 
   const ro = new ResizeObserver(() => draw());
   ro.observe(wrap);
-  wrap.redraw = () => { width = 0; draw(); };
   wrap.dispose = () => ro.disconnect();
   return wrap;
 }
 
-function barPath(x, y, w, hgt, r) {
-  r = Math.min(r, w / 2, hgt);
-  if (r <= 0) return `M${x},${y}h${w}v${hgt}h${-w}z`;
-  return `M${x},${y + hgt}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + hgt}z`;
+// spark is the small trend of a mirror tile: bytes per day, the part served
+// from disk in front of the total.
+function spark(days) {
+  const values = days.map(d => d.a + d.b);
+  const W = 300, H = 64, max = Math.max(...values);
+  if (!(max > 0)) return svg('svg', { class: 'mspark', viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' },
+    svg('path', { class: 'line', d: `M0,${H - 2}H${W}`, 'stroke-opacity': 0.35 }));
+  const id = 'spark' + (++chartSeq);
+  const path = (vals) => smoothPath(vals.map((v, i) => [W * i / (vals.length - 1), H - 2 - (v / max) * (H - 8)]));
+  const layer = (vals, k) => { const line = path(vals); return [svg('path', { d: `${line}V${H}H0Z`, fill: `url(#${id}${k})` }), svg('path', { class: ['line', 's' + k], d: line })]; };
+  return svg('svg', { class: 'mspark', viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' },
+    svg('defs', null, fadeGradient(id + '1', 'g1', 0, H, 0.4, 0.05), fadeGradient(id + '2', 'g2', 0, H, 0.3, 0)),
+    layer(values, 2), layer(days.map(d => d.a), 1));
 }
 
 function niceBytesScale(maxVal) {
@@ -864,26 +1132,40 @@ function dailySeries(rows, n) {
 async function pageDashboard(ctx) {
   ctx.title('داشبورد');
   await loadMirrors();
+  if (!ctx.alive) return;
   const kpiBox = h('div', { class: 'kpis' });
+  const flow = flowMap();
+  ctx.onDispose(flow.dispose);
   const trafficBox = trafficCard(ctx, 'ترافیک 14 روز اخیر');
   const activeBody = h('div');
   const diskBody = h('div');
   const failBody = h('div');
+  const feed = h('ul', { class: 'feed' });
+  const feedEmpty = h('div', { class: 'empty' }, 'هنوز درخواستی ثبت نشده است');
   const banner = h('div', { class: 'hidden' });
-  const sinceStart = h('span');
+  const status = h('p');
   let diskAll = false;
   let lastDays = [];
+  let range = localStorage.getItem('lm_range') === 'today' ? 'today' : '14';
+
+  const rangeSeg = segmented([['today', 'امروز'], ['14', '14 روز']], range, (v) => {
+    range = v;
+    localStorage.setItem('lm_range', v);
+    renderFlow();
+    renderKPIs();
+  }, 'بازهٔ آمار');
 
   replace(ctx.el,
     banner,
-    kpiBox,
+    h('section', { class: 'hero on-dark' },
+      h('div', { class: 'hero-head' }, h('div', null, h('h1', null, 'داشبورد'), status), h('span', { class: 'spacer' }), rangeSeg),
+      flow, kpiBox),
     h('div', { class: 'grid grid-main' },
-      trafficBox,
-      card('فضای دیسک', { flush: false }, diskBody)),
-    h('div', { class: 'grid grid-2', css: { marginTop: '16px' } },
-      card('دانلودهای در جریان', { sub: sinceStart, flush: true }, activeBody),
-      card('آخرین خطاها', { flush: true, actions: h('a', { href: '#/jobs?status=failed', class: 'btn sm ghost' }, 'همه') }, failBody)),
-    h('div', { class: 'stack', css: { marginTop: '16px' } }, healthCard(ctx, true)));
+      h('div', { class: 'stack' }, trafficBox, card('درخواست‌های زنده', { class: 'feed-card', flush: true, actions: h('a', { href: '#/requests', class: 'btn sm ghost' }, 'لاگ کامل') }, feed, feedEmpty)),
+      h('div', { class: 'stack' }, card('فضای دیسک', {}, diskBody),
+        card('دانلود از مبدأ', { flush: true, actions: h('a', { href: '#/jobs', class: 'btn sm ghost' }, 'صف') }, activeBody),
+        card('دانلودهای ناموفق', { flush: true, actions: h('a', { href: '#/jobs?status=failed', class: 'btn sm ghost' }, 'همه') }, failBody))),
+    h('div', { class: 'stack' }, healthCard(ctx, true)));
 
   const loadBanner = () => GET('/alerts?status=firing&limit=5').then(s => ctx.alive && renderBanner(s)).catch(() => {});
   const renderBanner = (s) => {
@@ -896,85 +1178,129 @@ async function pageDashboard(ctx) {
       h('a', { href: '#/alerts', class: 'btn sm' }, 'مشاهده'));
   };
 
-
   let live = null, stats = null, disk = [], traffic = [];
+  const span = () => range === 'today' ? lastDays.slice(-1) : lastDays;
 
   const renderKPIs = () => {
-    const today = lastDays[lastDays.length - 1] || { a: 0, b: 0, hits: 0, misses: 0 };
+    const sum = (k) => span().reduce((n, d) => n + d[k], 0);
     let files = 0, filesBytes = 0;
     for (const s of Object.values((stats && stats.mirrors) || {})) { files += s.files; filesBytes += s.files_bytes; }
     const jobs = (live && live.jobs) || {};
     const c = (live && live.counters) || {};
     replace(kpiBox,
-      kpi('ترافیک امروز', fmtBytes(today.a + today.b), srcPair(today.hits, today.misses)),
-      freeKPI(fsGroups(disk)),
+      kpi('تحویل به کاربران', fmtBytes(sum('a') + sum('b')), `${fmtNum(sum('hits') + sum('misses'))} درخواست`),
+      kpi('سهم درخواست‌های لوکال', fmtPct(sum('hits') / Math.max(1, sum('hits') + sum('misses'))), srcPair(sum('hits'), sum('misses'))),
       kpi('فایل‌های ذخیره‌شده', fmtBytes(filesBytes), `${fmtNum(files)} فایل در ${fmtNum(state.mirrors.length)} میرور`),
-      kpi('صف دانلود', fmtNum(live ? live.active.length : 0), [`${fmtNum(jobs.queued || 0)} در صف · `,
-        jobs.failed ? h('a', { href: '#/jobs?status=failed' }, `${fmtNum(jobs.failed)} ناموفق`) : '0 ناموفق']));
-    // What the service did since it started belongs with the live downloads.
-    if (live) replace(sinceStart, `از راه‌اندازی (${fmtSeconds(live.uptime_seconds, 1)}): ${fmtNum(c.completed || 0)} دانلود کامل · `, fmtBytes(c.bytes_fetched || 0));
+      freeKPI(fsGroups(disk)),
+      kpi('در حال دانلود', fmtNum(live ? live.active.length : 0), [`${fmtNum(jobs.queued || 0)} در صف · `,
+        jobs.failed ? h('a', { href: '#/jobs?status=failed' }, `${fmtNum(jobs.failed)} ناموفق`) : 'بدون خطا']));
+    if (live) replace(status, `${fmtSeconds(live.uptime_seconds, 1)} از آخرین راه‌اندازی · ${fmtNum(c.completed || 0)} فایل از مبدأ دریافت شد`);
   };
+
+  // ---- flow map: mirrors by bytes fetched from their origin, users by what
+  // they received lately. A user keeps the same place while they are active.
+  const recent = []; // last requests, newest first
+  let slots = [], logOff = false;
+  const renderFlow = () => {
+    const first = (span()[0] || { day: '' }).day;
+    const per = new Map(state.mirrors.map(m => [m.id, 0]));
+    for (const r of traffic) if (r.day >= first) per.set(r.mirror_id, (per.get(r.mirror_id) || 0) + r.miss_bytes);
+    const sorted = [...per].sort((a, b) => b[1] - a[1]);
+    const LIM = 6;
+    const top = sorted.length > LIM ? sorted.slice(0, LIM - 1) : sorted;
+    const origins = top.map(([id, v]) => ({ id, value: v, sub: v ? fmtBytes(v) : 'بدون دریافت', href: '#/mirrors/' + encodeURIComponent(id) + '/stats' }));
+    if (sorted.length > LIM) {
+      const rest = sorted.slice(LIM - 1), v = rest.reduce((n, x) => n + x[1], 0);
+      origins.push({ id: 'other', fa: true, label: `\u2067${fmtNum(rest.length)} میرور دیگر\u2069`, value: v, sub: fmtBytes(v) });
+    }
+    const ips = new Map();
+    for (const e of recent) {
+      const u = ips.get(e.ip) || { bytes: 0, n: 0 };
+      u.bytes += e.bytes; u.n++;
+      ips.set(e.ip, u);
+    }
+    const best = [...ips.keys()].slice(0, LIM); // most recently seen
+    slots = slots.filter(ip => best.includes(ip));
+    for (const ip of best) if (!slots.includes(ip)) slots.push(ip);
+    const users = slots.map(ip => ({ id: ip, value: ips.get(ip).bytes, sub: fmtBytes(ips.get(ip).bytes), href: '#/requests' + qs({ ip }) }));
+    if (!users.length) users.push({ id: '', fa: true, label: 'کاربران', value: 1, sub: logOff ? 'لاگ درخواست خاموش است' : 'منتظر درخواست' });
+    const a = span().reduce((n, d) => n + d.a, 0), t = a + span().reduce((n, d) => n + d.b, 0);
+    flow.set({ origins, users, share: t ? a / t : null,
+      label: `سهم دیسک ${t ? fmtPct(a / t) : 'نامشخص'}؛ ${fmtNum(origins.length)} مبدأ و ${fmtNum(users.length)} کاربر اخیر` });
+  };
+
+  const FEED = 40; // more than fits: the card clips them
+  const feedRow = (e, isNew) => h('li', { class: isNew && 'new' },
+    h('span', { class: ['dot', e.status >= 400 ? 'err' : e.hit && 'hit'] }),
+    h('span', { class: ['from', e.hit && 'hit'] }, e.hit ? 'لوکال' : 'مبدأ'),
+    h('span', { class: 'p', title: `${e.mirror_id} ${e.path}` }, e.path),
+    h('span', { class: 'i' }, e.ip),
+    e.status >= 400 ? h('span', { class: 's e' }, e.status) : h('span', { class: 's' }, fmtBytes(e.bytes)));
+  let cursor = null;
+  const requests = ctx.poll(async () => {
+    if (logOff) return;
+    let d;
+    try {
+      d = await GET('/requests' + qs(cursor === null ? { limit: 100 } : { limit: 100, after: String(cursor) }));
+    } catch (e) {
+      if (/request log is disabled/.test(e.message)) { logOff = true; feedEmpty.textContent = 'لاگ درخواست‌ها در تنظیمات سرویس خاموش است'; renderFlow(); return; }
+      throw e;
+    }
+    if (!ctx.alive) return;
+    const first = cursor === null;
+    cursor = d.cursor;
+    if (!d.entries.length && !first) return;
+    recent.unshift(...d.entries);
+    recent.length = Math.min(recent.length, 200);
+    feed.prepend(...d.entries.slice(0, FEED).map(e => feedRow(e, !first)));
+    while (feed.children.length > FEED) feed.lastElementChild.remove();
+    feedEmpty.classList.toggle('hidden', !!feed.children.length);
+    renderFlow();
+    if (!first) d.entries.slice(0, 14).reverse().forEach((e, i) => flow.pulse({ origin: e.mirror_id, user: e.ip, hit: e.hit, err: e.status >= 400, delay: i * 130 }));
+  }, 2000);
 
   // Active downloads: rows are updated in place so buttons stay clickable.
   const rows = new Map();
-  let activeTable = null, activeTbody = null;
+  let activeList = null;
   const renderActive = () => {
     const list = (live && live.active) || [];
     if (!list.length) {
+      if (activeList || !activeBody.firstChild) replace(activeBody, h('div', { class: 'empty slim' }, 'دانلودی در جریان نیست'));
       rows.clear();
-      activeTable = null;
-      replace(activeBody, h('div', { class: 'empty' }, 'در حال حاضر دانلودی در جریان نیست'));
+      activeList = null;
       return;
     }
-    if (!activeTable) {
-      activeTbody = h('tbody');
-      activeTable = h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-        h('thead', null, h('tr', null, ['فایل', 'پیشرفت', 'سرعت', 'زمان باقی‌مانده', ''].map((l, i) =>
-          h('th', { scope: 'col', class: i === 2 || i === 3 ? 'num' : null }, l)))), activeTbody));
-      replace(activeBody, activeTable);
-    }
+    if (!activeList) replace(activeBody, activeList = h('ul', { class: 'items tight' }));
     const seen = new Set();
     for (const j of list) {
       seen.add(j.job_id);
       let r = rows.get(j.job_id);
       if (!r) {
         r = {};
-        r.tr = h('tr', null,
-          h('td', { class: 'path' }, h('span', { class: 'chip' }, j.mirror_id), ' ', j.path,
-            j.reason !== 'miss' && h('span', { class: 'faint small' }, ' (' + (REASON[j.reason] || j.reason) + ')')),
-          r.prog = h('td'),
-          r.speed = h('td', { class: 'num' }),
-          r.eta = h('td', { class: 'num' }),
-          h('td', { class: 'actions' }, btn('', { icon: 'x', size: 'sm', kind: 'ghost', title: 'لغو دانلود', onclick: (e) =>
+        r.el = h('li', { class: 'item' },
+          h('div', null, h('div', { class: 'path' }, j.path), r.prog = h('div'), r.meta = h('div', { class: 'meta' })),
+          h('div', { class: 'acts' }, btn('', { icon: 'x', size: 'sm', kind: 'ghost', title: 'لغو دانلود', onclick: (e) =>
             busy(e.currentTarget, async () => {
               try { await POST(`/jobs/${j.job_id}/cancel`); toast('دانلود لغو شد'); poller.now(); } catch (err) { showError(err); }
             }) })));
         rows.set(j.job_id, r);
-        activeTbody.append(r.tr);
+        activeList.append(r.el);
       }
-      const pct = j.bytes_total > 0 ? ` ${fmtPct(j.bytes_done / j.bytes_total)}` : '';
-      replace(r.prog, progressBar(j.bytes_done, j.bytes_total),
-        h('span', { class: 'faint small' }, `${fmtBytes(j.bytes_done)}${j.bytes_total > 0 ? ' / ' + fmtBytes(j.bytes_total) : ''}${pct}`));
-      r.speed.textContent = fmtRate(j.speed_bps);
-      r.eta.textContent = j.bytes_total > 0 && j.speed_bps > 0 ? fmtSeconds((j.bytes_total - j.bytes_done) / j.speed_bps) : '—';
+      const bar = progressBar(j.bytes_done, j.bytes_total);
+      bar.classList.add('dl');
+      replace(r.prog, bar);
+      replace(r.meta, h('span', { class: 'mono' }, j.mirror_id),
+        h('span', null, fmtBytes(j.bytes_done), j.bytes_total > 0 && [' از ', fmtBytes(j.bytes_total)]),
+        j.speed_bps > 0 && h('span', null, fmtRate(j.speed_bps)),
+        j.bytes_total > 0 && j.speed_bps > 0 && h('span', null, fmtSeconds((j.bytes_total - j.bytes_done) / j.speed_bps, 1), ' مانده'));
     }
-    for (const [id, r] of rows) if (!seen.has(id)) { r.tr.remove(); rows.delete(id); }
+    for (const [id, r] of rows) if (!seen.has(id)) { r.el.remove(); rows.delete(id); }
   };
 
   const renderDisk = () => {
     if (!disk.length) { replace(diskBody, h('div', { class: 'empty' }, 'میروری تعریف نشده است')); return; }
     const groups = fsGroups(disk);
     replace(diskBody, groups.map(g => fsBlock(g, groups.length > 1, diskAll, () => { diskAll = !diskAll; renderDisk(); })));
-  };
-
-  const renderFails = (jobs) => {
-    replace(failBody, table([{ label: 'فایل' }, { label: '' }], jobs.map(j => h('tr', null,
-      h('td', { class: 'path' }, h('span', { class: 'chip' }, j.mirror_id), ' ', j.path,
-        h('span', { class: 'err-text' }, j.last_error || ''), h('span', { class: 'faint small' }, fmtRel(j.updated_at))),
-      h('td', { class: 'actions' }, btn('', { icon: 'refresh', size: 'sm', kind: 'ghost', title: 'تلاش دوباره', onclick: (e) =>
-        busy(e.currentTarget, async () => {
-          try { await POST(`/jobs/${j.id}/retry`); toast('دوباره در صف قرار گرفت'); slow.now(); } catch (err) { showError(err); }
-        }) })))), 'خطایی ثبت نشده است'));
   };
 
   const poller = ctx.poll(async () => {
@@ -990,16 +1316,43 @@ async function pageDashboard(ctx) {
   }, 1500);
 
   const slow = ctx.poll(async () => {
-    const [t, s, d, f] = await Promise.all([GET('/traffic?days=14'), GET('/stats'), GET('/disk'), GET('/jobs?status=failed&limit=6')]);
+    const [t, s, d, f] = await Promise.all([GET('/traffic?days=14'), GET('/stats'), GET('/disk'), GET('/jobs?status=failed&limit=100')]);
     if (!ctx.alive) return;
     traffic = t; stats = s; disk = d;
     lastDays = dailySeries(traffic, 14);
     trafficBox.set(lastDays);
     renderDisk();
-    renderFails(f.jobs || []);
+    replace(failBody, failGroups(f.jobs || [], () => slow.now()));
+    renderFlow();
     renderKPIs();
     loadBanner();
   }, 20000);
+}
+
+// failGroups folds failed downloads with the same cause into one row, so a
+// hundred copies of one 401 do not hide the single timeout next to them.
+function failGroups(jobs, onRetry, max = 4) {
+  if (!jobs.length) return h('div', { class: 'empty slim' }, 'دانلود ناموفقی نیست');
+  const by = new Map();
+  for (const j of jobs) {
+    const cause = (j.last_error || '').replace(/https?:\/\/\S+/g, '').replace(/"[^"]*"/g, '').replace(/\/\S+/g, '').replace(/\s+/g, ' ').trim();
+    const key = j.mirror_id + '|' + (j.http_status || cause);
+    const g = by.get(key);
+    if (g) g.push(j); else by.set(key, [j]);
+  }
+  const groups = [...by.values()];
+  return h('ul', { class: 'items tight' }, groups.slice(0, max).map(g => {
+    const j = g[0], many = g.length > 1;
+    return h('li', { class: 'item' },
+      h('div', null, h('div', { class: 'path' }, j.path),
+        h('div', { class: 'meta' }, h('span', { class: 'mono' }, j.mirror_id), many && h('b', null, `و ${fmtNum(g.length - 1)} مورد مشابه`), timeEl(j.updated_at))),
+      h('div', { class: 'acts' }, many
+        ? h('a', { class: 'btn sm ghost', href: '#/jobs' + qs({ status: 'failed', mirror: j.mirror_id }) }, 'مشاهده')
+        : btn('', { icon: 'refresh', size: 'sm', kind: 'ghost', title: 'تلاش دوباره', onclick: (e) => busy(e.currentTarget, async () => {
+          try { await POST(`/jobs/${j.id}/retry`); toast('دوباره در صف قرار گرفت'); onRetry(); } catch (err) { showError(err); }
+        }) })),
+      j.last_error && h('span', { class: 'err-text' }, j.last_error));
+  }));
 }
 
 // Mirrors usually share a filesystem: group them, so its numbers appear once.
@@ -1032,46 +1385,64 @@ function fsStatus(g) {
 function freeKPI(groups) {
   const g = groups.find(x => x.total > 0);
   if (!g) return kpi('فضای آزاد', '—', 'اطلاعات دیسک در دسترس نیست');
-  return kpi('فضای آزاد', fmtBytes(g.free), fsStatus(g) || ['از ', fmtBytes(g.total), ' · ', fmtBytes(g.room), ' تا حد رزرو']);
+  return kpi('فضای آزاد', fmtBytes(g.free), fsStatus(g) || ['از ', fmtBytes(g.total)]);
 }
 
+// fsBlock draws one filesystem as 100 cells, one per percent: the mirrors,
+// other data, room left, and the reserve that stops downloads.
 function fsBlock(g, labelled, showAll, toggle) {
-  const TOP = 6;
+  const TOP = 5;
   const rows = showAll ? g.mirrors : g.mirrors.slice(0, TOP);
   const rest = g.mirrors.slice(rows.length);
   const max = Math.max(1, ...g.mirrors.map(d => d.quota_bytes > 0 ? 0 : d.used_bytes));
+  const cells = [];
+  const grid = h('div', { class: 'cells' });
+  const focus = (id) => {
+    const mine = id ? cells.filter(c => c.id === id) : [];
+    grid.classList.toggle('focus', mine.length > 0);
+    for (const c of cells) c.el.classList.toggle('me-on', c.id === id);
+  };
   const rank = h('div', { class: 'rank' }, rows.map(d => {
     const quota = d.quota_bytes > 0;
     const frac = quota ? d.used_bytes / d.quota_bytes : d.used_bytes / max;
     const bar = progressBar(Math.min(1, frac), 1);
     if (quota) { bar.classList.toggle('warn', frac >= 0.85 && frac < 0.95); bar.classList.toggle('bad', frac >= 0.95); }
-    return h('div', { class: 'rank-row' },
+    return h('div', { class: 'rank-row', onmouseenter: () => focus(d.mirror_id), onmouseleave: () => focus(null) },
       h('a', { href: '#/mirrors/' + encodeURIComponent(d.mirror_id) + '/stats', title: d.root }, d.mirror_id),
       bar,
-      h('span', { class: 'val' }, fmtBytes(d.used_bytes), quota && [' / ', fmtBytes(d.quota_bytes)]));
+      h('span', { class: 'val' }, fmtBytes(d.used_bytes), quota && [' از ', fmtBytes(d.quota_bytes)]));
   }),
   g.mirrors.length > TOP && h('div', { class: 'rank-more' },
     rest.length ? [`${fmtNum(rest.length)} میرور دیگر · `, fmtBytes(rest.reduce((n, d) => n + d.used_bytes, 0))] : null,
     h('span', { class: 'spacer' }),
     btn(showAll ? 'فقط بزرگ‌ترین‌ها' : 'نمایش همه', { size: 'sm', kind: 'ghost', onclick: toggle })));
-  if (!(g.total > 0)) return h('div', { class: 'fs' }, h('div', { class: 'fs-meta' }, 'اطلاعات فایل‌سیستم در دسترس نیست'), rank);
+  if (!(g.total > 0)) return h('div', { class: 'fs' }, h('div', { class: 'faint' }, 'اطلاعات فایل‌سیستم در دسترس نیست'), rank);
 
-  const used = g.total - g.free;
-  const fill = h('i'), mark = h('b', { title: 'حد رزرو' });
-  fill.style.transform = `scaleX(${Math.min(1, used / g.total).toFixed(4)})`;
-  mark.style.left = Math.min(100, (g.reserve / g.total) * 100).toFixed(2) + '%';
+  const used = g.total - g.free, other = Math.max(0, used - g.mine), reserve = Math.min(g.free, g.reserve);
+  const parts = [...g.mirrors.map(d => ['c-m', d.used_bytes, d.mirror_id]), ['c-o', other, 'سایر داده‌ها'],
+    ['c-f', Math.max(0, g.room), 'آزاد'], ['c-r', reserve, 'رزرو']];
+  let end = 0, k = 0;
+  const bounds = parts.map(p => end += p[1] / g.total * 100);
+  for (let i = 0; i < 100; i++) {
+    while (k < parts.length - 1 && i + 0.5 > bounds[k]) k++;
+    const [cls, bytes, id] = parts[k];
+    const el = h('i', { class: cls, title: `${id}: ${fmtBytes(bytes)}` });
+    cells.push({ el, id });
+  }
+  // Something stored but under half a percent still shows as one cell.
+  if (g.mine > 0 && !cells.some(c => c.el.className === 'c-m')) { cells[0].el.className = 'c-m'; cells[0].id = g.mirrors[0].mirror_id; cells[0].el.title = `${cells[0].id}: ${fmtBytes(g.mine)}`; }
+  append(grid, cells.map(c => c.el));
+  grid.setAttribute('role', 'img');
+  grid.setAttribute('aria-label', `${fmtPct(used / g.total)} از دیسک پر است؛ هر خانه یک درصد`);
+  const key = (cls, label, v) => h('div', null, h('span', { class: ['key', cls] }), label, h('b', null, fmtBytes(v)));
   return h('div', { class: 'fs' },
     h('div', { class: 'fs-head' },
       h('span', { class: 'figure' }, fmtBytes(g.free)), h('span', { class: 'cap' }, 'آزاد از ', fmtBytes(g.total)),
       h('span', { class: 'spacer' }), fsStatus(g)),
-    h('div', { class: ['fsbar', g.state], role: 'img',
-      'aria-label': `${fmtPct(used / g.total)} از دیسک پر است` }, fill, mark),
-    h('div', { class: 'fs-meta' },
-      h('span', null, 'میرورها ', h('b', null, fmtBytes(g.mine))),
-      h('span', null, 'سایر داده‌ها ', h('b', null, fmtBytes(Math.max(0, used - g.mine)))),
-      h('span', null, 'رزرو ', h('b', null, fmtBytes(g.reserve))),
-      g.state === '' && h('span', null, h('b', null, fmtBytes(g.room)), ' تا حد رزرو')),
-    labelled && h('div', { class: 'fs-meta ltr' }, g.mirrors[0].root),
+    labelled && h('div', { class: 'faint small ltr mono' }, g.mirrors[0].root),
+    grid,
+    h('div', { class: 'fs-legend' }, key('c-m', 'میرورها', g.mine), key('c-o', 'سایر داده‌ها', other),
+      key('c-f', 'قابل استفاده', Math.max(0, g.room)), key('c-r', 'رزرو', g.reserve)),
     rank);
 }
 
@@ -1082,11 +1453,13 @@ function diskMeter(d) {
   bar.classList.toggle('warn', frac >= 0.85 && frac < 0.95);
   bar.classList.toggle('bad', frac >= 0.95);
   return h('div', { class: 'meter' },
-    h('div', { class: 'meter-top' }, h('a', { href: '#/mirrors/' + encodeURIComponent(d.mirror_id) + '/stats' }, h('b', null, d.mirror_id)),
-      h('span', { class: 'val' }, quota ? `${fmtBytes(d.used_bytes)} از سهمیه ${fmtBytes(d.quota_bytes)}` : `${fmtBytes(d.used_bytes)} · بدون سهمیه`)),
+    h('div', null, h('div', { class: 'figure' }, fmtBytes(d.used_bytes)),
+      h('div', { class: 'muted small' }, quota ? ['از سهمیهٔ ', fmtBytes(d.quota_bytes)] : 'مصرف این میرور · بدون سهمیه')),
     bar,
-    h('div', { class: 'sub' }, quota ? '' : 'نوار: میزان پر بودن دیسک سیستم · ',
-      `آزاد: ${fmtBytes(d.fs_free)} از ${fmtBytes(d.fs_total)} · حداقل رزرو: ${fmtBytes(d.fs_reserve)}`));
+    h('div', { class: 'sub' }, quota ? 'نوار: سهمیهٔ مصرف‌شده' : 'نوار: پر بودن کل دیسک'),
+    h('dl', { class: 'kv' },
+      h('dt', null, 'آزاد روی دیسک'), h('dd', null, fmtBytes(d.fs_free), ' از ', fmtBytes(d.fs_total)),
+      h('dt', null, 'حداقل رزرو'), h('dd', null, fmtBytes(d.fs_reserve))));
 }
 
 // Traffic chart card with a chart/table toggle; set(days) redraws it.
@@ -1099,12 +1472,12 @@ function trafficCard(ctx, title) {
     replace(summary,
       h('div', null,
         h('div', { class: 'figure' }, tot ? fmtPct(hitB / tot) : '—'),
-        h('div', { class: 'cap' }, 'از دیسک تحویل شد · ', h('b', null, fmtBytes(hitB)), ' از ', fmtBytes(tot))),
+        h('div', { class: 'cap' }, 'از ', h('b', null, fmtBytes(tot)), ' از دیسک تحویل شد')),
       h('div', { class: 'legend' },
-        h('span', null, tag('HIT'), 'تحویل از دیسک'),
-        h('span', null, tag('MISS'), 'دریافت از مبدأ')));
+        h('span', null, dot(true), 'تحویل از دیسک ', h('b', null, fmtBytes(hitB))),
+        h('span', null, dot(false), 'دریافت از مبدأ ', h('b', null, fmtBytes(tot - hitB)))));
   };
-  const tableBtn = btn('نمایش جدول', { size: 'sm', icon: 'table', onclick: () => {
+  const tableBtn = btn('نمایش جدول', { size: 'sm', kind: 'ghost', icon: 'table', onclick: () => {
     showTable = !showTable;
     tableBtn.lastChild.textContent = showTable ? 'نمایش نمودار' : 'نمایش جدول';
     render();
@@ -1125,9 +1498,8 @@ function trafficCard(ctx, title) {
     replace(body, summary,
       chart, days.every(d => !d.a && !d.b) && h('p', { class: 'faint small' }, 'در این بازه ترافیکی ثبت نشده است'));
   };
-  ctx.onTheme = () => chart && chart.redraw();
   ctx.onDispose(() => chart && chart.dispose());
-  const el = card(title, { sub: 'حجم تحویل‌شده به کاربران', actions: tableBtn }, body);
+  const el = card(title, { actions: tableBtn }, body);
   el.set = (next) => {
     if (JSON.stringify(next) === JSON.stringify(days)) return;
     days = next;
@@ -1150,9 +1522,7 @@ async function pageMirrorStats(ctx) {
   const q = encodeURIComponent(m.id);
 
   const pick = mirrorSelect(m.id, (v) => go('/mirrors/' + encodeURIComponent(v) + '/stats', { days: n }));
-  const period = h('select', { class: 'input sm', 'aria-label': 'بازهٔ زمانی',
-    onchange: () => go('/mirrors/' + q + '/stats', { days: period.value }) },
-    STAT_PERIODS.map(([d, l]) => h('option', { value: d, selected: d === n }, l)));
+  const period = segmented(STAT_PERIODS.map(([d, l]) => [String(d), l]), String(n), (v) => go('/mirrors/' + q + '/stats', { days: v }), 'بازهٔ زمانی');
   const kpiBox = h('div', { class: 'kpis' });
   const traffic = trafficCard(ctx, `ترافیک ${STAT_PERIODS.find(([d]) => d === n)[1]} اخیر`);
   const diskBody = h('div');
@@ -1162,21 +1532,15 @@ async function pageMirrorStats(ctx) {
   const failBody = h('div');
 
   replace(ctx.el,
-    h('div', { class: 'page-head' },
-      h('div', null, h('h2', null, 'آمار ', m.id),
-        h('p', null, m.domains.map(d => h('span', { class: 'chip' }, d)), ' ← ', h('span', { class: 'ltr' }, m.origin))),
-      h('span', { class: 'spacer' }), pick, period,
-      h('a', { class: 'btn', href: '#/mirrors/' + q }, icon('edit'), 'ویرایش'),
-      h('a', { class: 'btn', href: '#/files?mirror=' + q }, icon('folder'), 'فایل‌ها'),
-      h('a', { class: 'btn', href: '#/jobs?mirror=' + q }, icon('download'), 'صف')),
+    mirrorHead(m, 'stats', state.mirrors.length > 1 && pick, period),
     kpiBox,
     h('div', { class: 'grid grid-main' }, traffic,
-      h('div', { class: 'stack' }, card('فضای دیسک', {}, diskBody), card('دانلودهای در جریان', { flush: true }, activeBody))),
-    h('div', { class: 'grid grid-2', css: { marginTop: '16px' } },
+      h('div', { class: 'stack' }, card('فضای دیسک', {}, diskBody), card('دانلود از مبدأ', { flush: true }, activeBody))),
+    h('div', { class: 'grid grid-2' },
       card('پربازدیدترین فایل‌ها', { flush: true, actions: h('a', { href: '#/files?sort=hits&mirror=' + q, class: 'btn sm ghost' }, 'همه') }, topBody),
       card('آخرین فایل‌های ذخیره‌شده', { flush: true, actions: h('a', { href: '#/files?sort=recent&mirror=' + q, class: 'btn sm ghost' }, 'همه') }, recentBody)),
-    h('div', { class: 'stack', css: { marginTop: '16px' } },
-      card('آخرین خطاها', { flush: true, actions: h('a', { href: '#/jobs?status=failed&mirror=' + q, class: 'btn sm ghost' }, 'همه') }, failBody)));
+    h('div', { class: 'stack' },
+      card('دانلودهای ناموفق', { flush: true, actions: h('a', { href: '#/jobs?status=failed&mirror=' + q, class: 'btn sm ghost' }, 'همه') }, failBody)));
 
   let days = [], st = null, active = [];
   const renderKPIs = () => {
@@ -1211,7 +1575,7 @@ async function pageMirrorStats(ctx) {
     const [t, s, d, top, recent, f] = await Promise.all([
       GET(`/traffic?days=${n}&mirror=${q}`), GET('/stats'), GET('/disk'),
       GET(`/files?mirror=${q}&sort=hits&limit=10`), GET(`/files?mirror=${q}&sort=recent&limit=10`),
-      GET(`/jobs?status=failed&mirror=${q}&limit=8`)]);
+      GET(`/jobs?status=failed&mirror=${q}&limit=100`)]);
     if (!ctx.alive) return;
     days = dailySeries(t, n);
     st = (s.mirrors || {})[m.id] || null;
@@ -1220,25 +1584,19 @@ async function pageMirrorStats(ctx) {
     replace(diskBody, disk ? diskMeter(disk) : h('div', { class: 'empty' }, 'اطلاعات دیسک در دسترس نیست'));
     replace(topBody, fileRows(top.files || [], ['بازدید', (x) => fmtNum(x.hits)]));
     replace(recentBody, fileRows(recent.files || [], ['ذخیره', (x) => fmtRel(x.fetched_at)]));
-    replace(failBody, table([{ label: 'فایل' }, { label: '' }], (f.jobs || []).map(j => h('tr', null,
-      h('td', { class: 'path' }, j.path, h('span', { class: 'err-text' }, j.last_error || ''), h('span', { class: 'faint small' }, fmtRel(j.updated_at))),
-      h('td', { class: 'actions' }, btn('', { icon: 'refresh', size: 'sm', kind: 'ghost', title: 'تلاش دوباره', onclick: (e) =>
-        busy(e.currentTarget, async () => {
-          try { await POST(`/jobs/${j.id}/retry`); toast('دوباره در صف قرار گرفت'); fast.now(); } catch (err) { showError(err); }
-        }) })))), 'خطایی ثبت نشده است'));
+    replace(failBody, failGroups(f.jobs || [], () => fast.now()));
     renderKPIs();
   }, 20000);
 }
 
-// Signature: where a delivery came from, as a small keycap (HIT = served from
-// disk, MISS = fetched from the origin). Used only where the source is shown.
-function tag(kind) { return h('span', { class: ['tag', kind === 'HIT' ? 'hit' : 'miss'] }, kind); }
+// Where a delivery came from: turquoise = this server's disk, amber = origin.
+function dot(hit) { return h('span', { class: ['dot', hit && 'hit'], 'aria-hidden': 'true' }); }
 function srcPair(hits, misses) {
-  return h('span', { class: 'src' }, h('span', null, tag('HIT'), fmtNum(hits)), h('span', null, tag('MISS'), fmtNum(misses)));
+  return h('span', { class: 'src' }, h('span', null, dot(true), `${fmtNum(hits)} لوکال`), h('span', null, dot(false), `${fmtNum(misses)} مبدأ`));
 }
 
 function kpi(label, value, foot) {
-  return h('div', { class: 'card kpi' }, h('div', { class: 'label' }, label), h('div', { class: 'value' }, value),
+  return h('div', { class: 'kpi' }, h('div', { class: 'label' }, label), h('div', { class: 'value' }, value),
     foot && h('div', { class: 'foot' }, foot));
 }
 
@@ -1246,54 +1604,60 @@ function kpi(label, value, foot) {
 
 async function pageMirrors(ctx) {
   ctx.title('میرورها');
-  const body = h('div');
-  const applyBtn = btn('اعمال دوباره پیکربندی nginx', { icon: 'zap', onclick: () => busy(applyBtn, async () => {
+  const tiles = h('div', { class: 'tiles' });
+  const note = h('p');
+  const search = h('input', { class: 'input ltr hidden', type: 'search', placeholder: 'شناسه، دامنه یا مبدأ', 'aria-label': 'جستجوی میرور', oninput: () => render() });
+  const applyBtn = btn('اعمال دوبارهٔ nginx', { icon: 'zap', title: 'ساخت و بارگذاری دوبارهٔ پیکربندی nginx همهٔ میرورها', onclick: () => busy(applyBtn, async () => {
     try {
       const res = await POST('/nginx/apply', { force: true });
       nginxResultDialog('پیکربندی nginx اعمال شد', res);
     } catch (e) { showError(e); }
   }) });
   replace(ctx.el,
-    h('div', { class: 'page-head' },
-      h('div', null, h('h2', null, 'میرورها'), h('p', null, 'هر میرور یک یا چند دامنه را به یک مبدأ متصل می‌کند؛ فایل‌ها در اولین درخواست ذخیره می‌شوند.')),
-      h('span', { class: 'spacer' }), applyBtn,
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'میرورها'), note),
+      h('span', { class: 'spacer' }), search, applyBtn,
       h('a', { href: '#/mirrors/new', class: 'btn primary' }, icon('plus'), 'میرور جدید')),
-    body);
+    tiles);
 
-  const render = async () => {
-    const list = await loadMirrors();
-    if (!ctx.alive) return;
-    if (!list.length) {
-      replace(body, card(null, {}, h('div', { class: 'empty' }, 'هنوز میروری ساخته نشده است. ',
-        h('a', { href: '#/mirrors/new' }, 'اولین میرور را بسازید'))));
-      return;
-    }
-    replace(body, card(null, { flush: true }, table(
-      [{ label: 'شناسه' }, { label: 'دامنه‌ها' }, { label: 'مبدأ' }, { label: 'وضعیت' }, { label: 'فایل‌ها', cls: 'num' },
-        { label: 'صف', cls: 'num' }, { label: '' }],
-      list.map(m => {
-        const st = m.stats || { jobs: {}, files: 0, files_bytes: 0 };
-        const j = st.jobs || {};
-        return h('tr', null,
-          h('td', null, h('a', { href: '#/mirrors/' + encodeURIComponent(m.id) }, h('b', null, m.id))),
-          h('td', null, m.domains.map(d => h('div', null, h('span', { class: 'chip' }, d)))),
-          h('td', null, h('span', { class: 'ltr small' }, m.origin), h('div', { class: 'faint small ltr' }, m.root)),
-          h('td', null, h('div', { class: 'row' },
-            m.enabled ? h('span', { class: 'badge good' }, 'فعال') : h('span', { class: 'badge' }, 'غیرفعال'),
-            m.tls_cert ? h('span', { class: 'badge info' }, 'HTTPS') : h('span', { class: 'badge plain' }, 'HTTP'),
-            m.custom_nginx && h('a', { class: 'badge accent', href: '#/mirrors/' + encodeURIComponent(m.id) + '/nginx' }, 'nginx سفارشی'))),
-          h('td', { class: 'num' }, fmtNum(st.files), h('div', { class: 'faint small' }, fmtBytes(st.files_bytes))),
-          h('td', { class: 'num' }, `${fmtNum((j.queued || 0) + (j.running || 0))}`,
-            j.failed ? h('div', { class: 'small' }, h('a', { href: '#/jobs?status=failed&mirror=' + encodeURIComponent(m.id) },
-              `${fmtNum(j.failed)} ناموفق`)) : null),
-          h('td', { class: 'actions' },
-            h('a', { href: '#/mirrors/' + encodeURIComponent(m.id) + '/nginx', class: 'btn sm ghost', title: 'پیکربندی nginx' }, icon('code')),
-            h('a', { href: '#/mirrors/' + encodeURIComponent(m.id) + '/stats', class: 'btn sm ghost', title: 'آمار' }, icon('bars')),
-            h('a', { href: '#/files?mirror=' + encodeURIComponent(m.id), class: 'btn sm ghost', title: 'فایل‌ها' }, icon('folder')),
-            h('a', { href: '#/mirrors/' + encodeURIComponent(m.id), class: 'btn sm' }, icon('edit'), 'ویرایش')));
-      }))));
+  let list = [], traffic = [];
+  const tile = (m) => {
+    const q = encodeURIComponent(m.id);
+    const st = m.stats || { jobs: {}, files: 0, files_bytes: 0 };
+    const j = st.jobs || {};
+    const days = dailySeries(traffic.filter(r => r.mirror_id === m.id), 14);
+    const hit = days.reduce((n, d) => n + d.a, 0), all = hit + days.reduce((n, d) => n + d.b, 0);
+    const act = (href, ic, title) => h('a', { href, class: 'btn sm ghost icon', title, 'aria-label': `${title} ${m.id}` }, icon(ic));
+    const waiting = (j.queued || 0) + (j.running || 0);
+    return h('article', { class: ['card', 'mtile', !m.enabled && 'off'] },
+      h('div', { class: 'mt-top' },
+        h('div', { class: 'mt-name' }, h('a', { href: `#/mirrors/${q}/stats` }, m.id), h('span', { class: 'spacer' }),
+          !m.enabled && h('span', { class: 'badge' }, 'غیرفعال'),
+          m.custom_nginx && h('span', { class: 'badge accent' }, 'nginx سفارشی'),
+          !m.tls_cert && h('span', { class: 'badge warn' }, 'بدون HTTPS')),
+        h('div', { class: 'mt-route' }, h('div', { title: m.domains.join(' ') }, m.domains.join('  ')), h('div', { title: m.origin }, m.origin))),
+      spark(days),
+      h('div', { class: 'mt-figs' },
+        h('div', null, h('b', null, fmtBytes(all)), '14 روز'),
+        h('div', null, h('b', null, all ? fmtPct(hit / all) : '—'), 'از دیسک'),
+        h('div', null, h('b', null, fmtBytes(st.files_bytes)), `${fmtNum(st.files)} فایل`)),
+      h('div', { class: 'mt-acts' },
+        act(`#/mirrors/${q}`, 'sliders', 'تنظیمات'), act(`#/mirrors/${q}/nginx`, 'code', 'پیکربندی nginx'),
+        act(`#/files?mirror=${q}`, 'folder', 'فایل‌ها'), act(`#/jobs?mirror=${q}`, 'download', 'صف دانلود'), act(`#/requests?mirror=${q}`, 'list', 'درخواست‌ها'),
+        h('span', { class: 'spacer' }),
+        waiting > 0 && h('span', { class: 'badge info' }, `${fmtNum(waiting)} در صف`),
+        j.failed > 0 && h('a', { class: 'badge bad', href: '#/jobs?status=failed&mirror=' + q }, `${fmtNum(j.failed)} ناموفق`)));
   };
-  await render();
+  const render = () => {
+    const w = search.value.trim().toLowerCase();
+    const shown = list.filter(m => [m.id, ...m.domains, m.origin].join(' ').toLowerCase().includes(w));
+    search.classList.toggle('hidden', list.length < 7);
+    replace(note, list.length ? `${fmtNum(list.length)} میرور، ${fmtNum(list.filter(m => m.enabled).length)} فعال` : 'هر میرور یک یا چند دامنه را به یک مبدأ وصل می‌کند');
+    replace(tiles, shown.map(tile),
+      !w && h('a', { class: 'mt-new', href: '#/mirrors/new' }, icon('plus'), list.length ? 'میرور جدید' : 'اولین میرور را بسازید'),
+      w && !shown.length && h('div', { class: 'empty' }, 'میروری با این مشخصات پیدا نشد'));
+  };
+  [list, traffic] = await Promise.all([loadMirrors(), GET('/traffic?days=14').catch(() => [])]);
+  if (ctx.alive) render();
 }
 
 function nginxResultDialog(title, res) {
@@ -1391,7 +1755,7 @@ async function pageMirrorEdit(ctx) {
 
   const formErr = h('div', { class: 'hidden', role: 'alert' });
   const saveBtn = btn(isNew ? 'ساخت میرور' : 'ذخیرهٔ تغییرات', { kind: 'primary', type: 'submit', icon: 'check' });
-  const form = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => {
+  const form = h('form', { class: 'fsecs', novalidate: true, onsubmit: (e) => {
     e.preventDefault();
     const { body, errs } = collect();
     formErr.className = 'hidden';
@@ -1409,34 +1773,33 @@ async function pageMirrorEdit(ctx) {
       }
     });
   } },
-  card('مشخصات اصلی', {},
+  section('مشخصات اصلی', { sub: 'میرور با چه نامی دیده می‌شود، از کجا می‌گیرد و کجا نگه می‌دارد' },
     h('div', { class: 'form-grid' },
       field('شناسه', f.id, isNew ? 'حروف کوچک لاتین، عدد، - و _؛ بعداً قابل تغییر نیست.' : 'شناسه قابل تغییر نیست'),
       field('دامنه‌ها', f.domains, 'با فاصله جدا کنید. رکورد DNS باید به همین سرور اشاره کند.'),
       field('آدرس مبدأ', f.origin, 'فایل‌ها با همان مسیر از این آدرس دریافت می‌شوند'),
       field('پوشهٔ ذخیره‌سازی', f.root, isNew ? 'پوشه باید وجود داشته باشد و متعلق به کاربر livemirror باشد (یا با CLI بسازید).' : null),
       h('div', { class: 'full' }, h('label', { class: 'check' }, f.enabled, 'میرور فعال باشد')))),
-  card('محدودیت‌ها و تازه‌سازی', {},
+  section('محدودیت‌ها و تازه‌سازی', { sub: 'اندازه‌ها با K، M، G یا T؛ عدد 0 یعنی بدون محدودیت' },
     h('div', { class: 'form-grid' },
       field('بازبینی فایل‌ها هر', f.reval, 'پس از این مدت، تغییر فایل در مبدأ بررسی می‌شود (مثل 12h، 7d؛ 0 = هرگز).'),
       field('دانلود همزمان', f.concurrency, '0 = پیش‌فرض سراسری'),
       field('حداکثر حجم هر فایل', f.maxFile, 'فایل‌های بزرگ‌تر فقط پروکسی می‌شوند (0 = نامحدود)'),
       field('سهمیهٔ دیسک', f.quota, 'با پر شدن، کم‌استفاده‌ترین فایل‌ها حذف می‌شوند (0 = نامحدود)'),
       field('پهنای باند دانلود از مبدأ (بر ثانیه)', f.bw, 'مثل 10M (0 = نامحدود). سرعت کاربران محدود نمی‌شود.'))),
-  card('قوانین مسیر', { sub: 'اولین قانون منطبق اعمال می‌شود', actions: btn('افزودن قانون', { size: 'sm', icon: 'plus', onclick: () => addRule() }) },
+  section('قوانین مسیر', { sub: 'اولین قانون منطبق اعمال می‌شود', actions: btn('افزودن قانون', { size: 'sm', icon: 'plus', onclick: () => addRule() }) },
     rulesBox, rulesEmpty,
     h('p', { class: 'faint small', css: { marginBottom: 0 } },
       'الگوها: ', h('code', null, '*.txt'), ' (نام فایل)، ', h('code', null, '/services/'), ' (پیشوند مسیر)، ',
       h('code', null, '/a/*/b.tar.gz'), ' (الگوی کامل مسیر)')),
-  card('HTTPS', { sub: 'گواهی Let\'s Encrypt یا مسیر گواهی دلخواه' },
+  section('HTTPS', { sub: 'گواهی Let\'s Encrypt یا مسیر گواهی دلخواه' },
     h('div', { class: 'form-grid' },
       field('فایل گواهی (fullchain)', f.cert),
       field('فایل کلید خصوصی', f.key)),
     !isNew && certSection(m, f)),
-  !isNew && originAuthCard(m),
   formErr,
-  h('div', { class: 'form-actions' }, saveBtn,
-    h('a', { href: '#/mirrors', class: 'btn' }, 'بازگشت'),
+  h('div', { class: 'savebar' }, saveBtn,
+    h('a', { href: '#/mirrors', class: 'btn ghost' }, 'بازگشت'),
     h('span', { class: 'spacer' }),
     !isNew && btn('حذف میرور', { icon: 'trash', kind: 'danger', onclick: async () => {
       const ok = await confirmDialog({ title: 'حذف میرور ' + id, danger: true, ok: 'حذف شود',
@@ -1452,18 +1815,12 @@ async function pageMirrorEdit(ctx) {
     } })));
 
   replace(ctx.el,
-    h('div', { class: 'page-head' },
-      h('div', null, h('h2', null, isNew ? 'میرور جدید' : m.id),
-        !isNew && h('p', null, m.domains.map(d => h('span', { class: 'chip' }, d)), ' ← ', h('span', { class: 'ltr' }, m.origin))),
-      h('span', { class: 'spacer' }),
-      !isNew && h('a', { class: 'btn', href: '#/mirrors/' + encodeURIComponent(m.id) + '/nginx' }, icon('code'), 'پیکربندی nginx'),
-      !isNew && h('a', { class: 'btn', href: '#/mirrors/' + encodeURIComponent(m.id) + '/stats' }, icon('bars'), 'آمار'),
-      !isNew && h('a', { class: 'btn', href: '#/files?mirror=' + encodeURIComponent(m.id) }, icon('folder'), 'فایل‌ها'),
-      !isNew && h('a', { class: 'btn', href: '#/jobs?mirror=' + encodeURIComponent(m.id) }, icon('download'), 'صف')),
+    isNew ? h('div', { class: 'page-head' }, h('div', null, h('a', { class: 'crumb', href: '#/mirrors' }, 'میرورها', icon('back')), h('h1', null, 'میرور جدید'),
+      h('p', null, 'فایل‌ها در اولین درخواست از مبدأ گرفته و روی همین سرور ذخیره می‌شوند'))) : mirrorHead(m, 'edit'),
     h('div', { class: 'stack' },
       m.custom_nginx && h('div', { class: 'alert warn' }, 'این میرور پیکربندی nginx سفارشی دارد؛ تغییر دامنه، مبدأ، گواهی و احراز هویت مبدأ خودکار وارد nginx نمی‌شود. ',
         h('a', { href: '#/mirrors/' + encodeURIComponent(m.id) + '/nginx' }, 'پیکربندی nginx')),
-      form, !isNew && prefetchCard(m)));
+      form, !isNew && h('div', null, originAuthCard(m), prefetchCard(m))));
   if (isNew) f.id.focus();
 }
 
@@ -1579,6 +1936,7 @@ async function pageMirrorNginx(ctx) {
   const base = '/mirrors/' + encodeURIComponent(id) + '/nginx';
   ctx.title('پیکربندی nginx · ' + id);
   let cfg = await GET(base + '/config');
+  const m = (await loadMirrors()).find(x => x.id === id) || { id, domains: [], origin: '' };
   if (!ctx.alive) return;
   let showGenerated = false;
 
@@ -1682,18 +2040,15 @@ async function pageMirrorNginx(ctx) {
   ctx.onDispose(() => window.removeEventListener('beforeunload', leave));
 
   replace(ctx.el,
-    h('div', { class: 'page-head' },
-      h('div', null, h('h2', null, 'پیکربندی nginx · ', h('span', { class: 'ltr' }, id)),
-        h('p', null, h('span', { class: 'ltr mono small' }, cfg.file))),
-      h('span', { class: 'spacer' }),
-      h('a', { class: 'btn', href: '#/mirrors/' + encodeURIComponent(id) }, icon('edit'), 'تنظیمات میرور')),
+    mirrorHead(m, 'nginx'),
     h('div', { class: 'stack' }, notices,
-      card('ویرایش', { actions: status },
-        h('div', { class: 'stack' }, editor.el, result,
+          h('div', { class: 'editor-shell on-dark' },
+            h('div', { class: 'editor-bar' }, h('span', { class: 'ltr' }, cfg.file), h('span', { class: 'spacer' }), status), editor.el),
+          result,
           h('div', { class: 'form-actions' }, saveBtn, checkBtn, undoBtn, h('span', { class: 'spacer' }), compareBtn, revertBtn),
           h('p', { class: 'faint small', css: { margin: 0 } },
             'هنگام ذخیره، اول ساختار فایل و بعد کل پیکربندی سرور با ', h('code', null, 'nginx -t'),
-            ' بررسی می‌شود. اگر خطایی باشد چیزی تغییر نمی‌کند. تا وقتی پیکربندی سفارشی فعال است، تغییر دامنه، مبدأ و گواهی در تنظیمات میرور خودکار وارد این فایل نمی‌شود.')))));
+            ' بررسی می‌شود. اگر خطایی باشد چیزی تغییر نمی‌کند. تا وقتی پیکربندی سفارشی فعال است، تغییر دامنه، مبدأ و گواهی در تنظیمات میرور خودکار وارد این فایل نمی‌شود.')));
   sync();
 }
 
@@ -1735,15 +2090,15 @@ function certSection(m, f) {
 
 function originAuthCard(m) {
   const body = h('div', null, h('span', { class: 'spinner' }), ' در حال بارگذاری…');
-  const wrap = card('احراز هویت مبدأ (توکن)',
+  const wrap = section('احراز هویت مبدأ (توکن)',
     { sub: 'برای مبدأهایی مثل CloudLinux/TuxCare که توکن را داخل مسیر می‌خواهند؛ میرور با توکن خودتان می‌گیرد' }, body);
   const render = (cfg) => {
     const on = h('input', { type: 'checkbox', checked: cfg.configured });
     const prefix = h('textarea', { class: 'input ltr', rows: 3, spellcheck: 'false',
       placeholder: 'خالی = تشخیص خودکار\nیا: /alt-php-els\n/alt-ruby-els' }, (cfg.token_prefixes || []).join('\n'));
-    const seg = h('input', { class: 'input ltr sm', type: 'number', min: 1, max: 8, value: cfg.token_segment || 2 });
+    const seg = h('input', { class: 'input ltr', type: 'number', min: 1, max: 8, value: cfg.token_segment || 2 });
     const pub = h('textarea', { class: 'input ltr', rows: 2, spellcheck: 'false',
-      placeholder: 'مثلاً: /alt-common' }, (cfg.public_prefixes || []).join('\n'));
+      placeholder: '/alt-common' }, (cfg.public_prefixes || []).join('\n'));
     const cmd = h('input', { class: 'input ltr', value: (cfg.command || []).join(' '),
       placeholder: (cfg.helper_dir || '/opt/livemirror/token-helpers') + '/cln-token.sh', spellcheck: 'false' });
     // The key is write-only: show whether one is stored, let the admin replace it.
@@ -1751,12 +2106,12 @@ function originAuthCard(m) {
       placeholder: cfg.has_secret ? '••••••• (تنظیم‌شده؛ برای تغییر مقدار جدید وارد کنید)' : 'کلید لایسنس (license.key)' });
     const fields = h('div', { class: 'stack', css: { marginTop: '12px' } },
       field('پیشوندهای مسیر توکن (اختیاری، هر کدام یک خط)', prefix,
-        'خالی بگذارید تا قطعهٔ «جایگاه توکن» (هر مقداری باشد) خودکار توکن حساب شود — برای مبدأهایی مثل TuxCare که مسیرشان /<محصول>/<توکن>/… است'),
+        'خالی بگذارید تا قطعهٔ «جایگاه توکن» (هر مقداری باشد) خودکار توکن حساب شود — برای مبدأهایی مثل TuxCare که مسیرشان ⁧/<محصول>/<توکن>/…⁩ است'),
       h('div', { class: 'form-grid' },
-        field('جایگاه توکن در مسیر (حالت خودکار)', seg, 'توکن چندمین بخش مسیر است؛ پیش‌فرض 2 یعنی /<محصول>/<توکن>/… . فقط وقتی پیشوندی نداده‌اید استفاده می‌شود.'),
-        field('برنامهٔ تولید توکن', cmd, 'مسیر مطلق داخل ' + (cfg.helper_dir || '/opt/livemirror/token-helpers'))),
+        field('جایگاه توکن در مسیر (حالت خودکار)', seg, 'توکن چندمین بخش مسیر است؛ پیش‌فرض 2 یعنی ⁧/<محصول>/<توکن>/…⁩ . فقط وقتی پیشوندی نداده‌اید استفاده می‌شود.'),
+        field('برنامهٔ تولید توکن', cmd, 'مسیر مطلق داخل ' + ltr(cfg.helper_dir || '/opt/livemirror/token-helpers'))),
       field('مسیرهای عمومی بدون توکن (اختیاری، حالت خودکار)', pub,
-        'محصولاتی که مبدأ بدون توکن می‌دهد (مثل /alt-common) خودکار شناسایی می‌شوند: میرور یک بار بدون توکن می‌پرسد و اگر 401 نگرفت، مسیر را دست نمی‌زند. اینجا می‌توانید آن‌ها را از قبل مشخص کنید'),
+        'محصولاتی که مبدأ بدون توکن می‌دهد (مثل ⁦/alt-common⁩) خودکار شناسایی می‌شوند: میرور یک بار بدون توکن می‌پرسد و اگر 401 نگرفت، مسیر را دست نمی‌زند. اینجا می‌توانید آن‌ها را از قبل مشخص کنید'),
       field('کلید لایسنس', key, 'فقط نوشتنی؛ هیچ‌وقت در پنل یا لاگ نمایش داده نمی‌شود. به برنامهٔ تولید توکن داده می‌شود.'));
     const status = h('div', { class: 'small', css: { marginTop: '8px' } });
     if (cfg.configured && cfg.status) {
@@ -1814,7 +2169,7 @@ function prefetchCard(m) {
       } catch (err) { showError(err); }
     });
   } });
-  return card('دانلود پیشاپیش', { sub: 'فایل‌ها قبل از اولین درخواست کاربر روی دیسک قرار می‌گیرند' },
+  return section('دانلود پیشاپیش', { sub: 'فایل‌ها قبل از اولین درخواست کاربر روی دیسک قرار می‌گیرند' },
     h('div', { class: 'stack' },
       field('مسیرها یا نشانی‌های کامل (هر خط یکی)', ta),
       h('div', { class: 'row' }, h('label', { class: 'check' }, force, 'حتی اگر فایل موجود است یا اخیراً ناموفق بوده'),
@@ -1823,67 +2178,75 @@ function prefetchCard(m) {
 
 // ================================================================ jobs
 
+const JOB_ICON = { queued: ['clock', 'info'], running: ['download', 'accent'], done: ['check', 'good'], failed: ['x', 'bad'] };
+
 async function pageJobs(ctx) {
   ctx.title('صف دانلود');
   await loadMirrors();
+  if (!ctx.alive) return;
   const limit = 50;
   const st = {
     mirror: ctx.query.get('mirror') || '', status: ctx.query.get('status') || '', q: ctx.query.get('q') || '',
     offset: parseInt(ctx.query.get('offset'), 10) || 0,
   };
   const body = h('div');
-  const statusSel = h('select', { class: 'input sm', 'aria-label': 'وضعیت', onchange: () => { st.status = statusSel.value; st.offset = 0; refresh(); } },
-    h('option', { value: '' }, 'همهٔ وضعیت‌ها'),
-    Object.entries(STATUS).map(([k, [l]]) => h('option', { value: k, selected: st.status === k }, l)));
-  const search = h('input', { class: 'input sm search ltr', type: 'search', placeholder: 'جستجوی مسیر یا آی‌پی…', value: st.q, 'aria-label': 'جستجو',
+  const statusSeg = segmented([['', 'همه'], ...Object.entries(STATUS).map(([k, [l]]) => [k, l])], st.status,
+    (v) => { st.status = v; st.offset = 0; refresh(); }, 'وضعیت');
+  const search = h('input', { class: 'input sm search ltr', type: 'search', placeholder: 'مسیر یا آی‌پی', value: st.q, 'aria-label': 'جستجو',
     oninput: debounce(() => { st.q = search.value.trim(); st.offset = 0; refresh(); }, 300) });
   const auto = h('input', { type: 'checkbox', checked: true });
-  const toolbar = h('div', { class: 'toolbar' },
-    mirrorSelect(st.mirror, (v) => { st.mirror = v; st.offset = 0; refresh(); }, 'همهٔ میرورها'),
-    statusSel, search, h('span', { class: 'spacer' }),
-    h('label', { class: 'check small' }, auto, 'به‌روزرسانی خودکار'),
-    btn('', { icon: 'refresh', size: 'sm', title: 'به‌روزرسانی', onclick: () => refresh() }));
 
   replace(ctx.el,
-    h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'صف دانلود'),
-      h('p', null, 'هر فایل یک ردیف دارد؛ درخواست‌های تکراری در همان ردیف شمرده می‌شوند و آی‌پی آخرین درخواست‌کننده نشان داده می‌شود'))),
-    card(null, { flush: true, toolbar }, body));
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'صف دانلود'),
+      h('p', null, 'فایل‌هایی که از مبدأ گرفته می‌شوند؛ درخواست‌های تکراری در همان ردیف شمرده می‌شوند')),
+    h('span', { class: 'spacer' }), statusSeg),
+    card(null, { flush: true, toolbar: h('div', { class: 'toolbar' },
+      mirrorSelect(st.mirror, (v) => { st.mirror = v; st.offset = 0; refresh(); }, 'همهٔ میرورها'), search,
+      h('span', { class: 'spacer' }),
+      h('label', { class: 'check small' }, auto, 'زنده'),
+      btn('', { icon: 'refresh', size: 'sm', kind: 'ghost', title: 'به‌روزرسانی', onclick: () => refresh() })) }, body));
 
-  const render = (data) => {
-    const rows = data.jobs.map(j => {
-      const canCancel = j.status === 'queued' || j.status === 'running';
-      return h('tr', null,
-        h('td', { class: 'num faint' }, j.id),
-        h('td', null, h('span', { class: 'chip' }, j.mirror_id)),
-        h('td', { class: 'path' }, j.path,
-          j.last_error && h('span', { class: 'err-text' },
-            (j.http_status && !j.last_error.includes(String(j.http_status)) ? `HTTP ${j.http_status} · ` : '') + j.last_error),
-          j.status === 'queued' && j.next_attempt_at && validDate(j.next_attempt_at) && new Date(j.next_attempt_at) > Date.now()
-            && h('span', { class: 'faint small' }, 'تلاش بعدی ' + fmtRel(j.next_attempt_at))),
-        h('td', null, statusBadge(j.status)),
-        h('td', { class: 'small' }, REASON[j.reason] || j.reason, j.attempts > 1 && h('div', { class: 'faint' }, `${fmtNum(j.attempts)} تلاش`)),
-        h('td', { class: 'num' }, j.status === 'running'
-          ? h('div', null, progressBar(j.bytes_done, j.bytes_total), h('span', { class: 'faint small' }, fmtBytes(j.bytes_done)))
-          : (j.bytes_total > 0 ? fmtBytes(j.bytes_total) : '—')),
-        h('td', { class: 'num' }, fmtNum(j.miss_count)),
-        h('td', { class: 'ip' }, j.client_ip ? h('a', { href: '#/requests' + qs({ ip: j.client_ip }), title: 'همهٔ درخواست‌های این آی‌پی' }, j.client_ip) : '—'),
-        h('td', null, timeEl(j.updated_at)),
-        h('td', { class: 'actions' },
-          canCancel && btn('', { icon: 'x', size: 'sm', kind: 'ghost', title: 'لغو', onclick: (e) => busy(e.currentTarget, async () => {
-            try { await POST(`/jobs/${j.id}/cancel`); toast('لغو شد'); refresh(); } catch (err) { showError(err); }
-          }) }),
-          j.status === 'failed' && btn('', { icon: 'refresh', size: 'sm', kind: 'ghost', title: 'تلاش دوباره', onclick: (e) => busy(e.currentTarget, async () => {
-            try { await POST(`/jobs/${j.id}/retry`); toast('دوباره در صف قرار گرفت'); refresh(); } catch (err) { showError(err); }
-          }) }),
-          j.status === 'failed' && btn('', { icon: 'trash', size: 'sm', kind: 'ghost', title: 'حذف از صف', onclick: (e) => busy(e.currentTarget, async () => {
-            try { await api('DELETE', `/jobs/${j.id}`); toast('از صف حذف شد'); refresh(); } catch (err) { showError(err); }
-          }) })));
-    });
-    replace(body, table(
-      [{ label: '#', cls: 'num' }, { label: 'میرور' }, { label: 'مسیر' }, { label: 'وضعیت' }, { label: 'دلیل' },
-        { label: 'حجم', cls: 'num' }, { label: 'درخواست', cls: 'num' }, { label: 'آی‌پی کاربر' }, { label: 'آخرین تغییر' }, { label: '' }],
-      rows, 'موردی در صف نیست'),
-    data.total > limit && pager(data.total, st.offset, limit, (o) => { st.offset = o; refresh(); }));
+  const action = (ic, title, run, done) => btn('', { icon: ic, size: 'sm', kind: 'ghost', title, onclick: (e) => busy(e.currentTarget, async () => {
+    try { await run(); toast(done); refresh(); } catch (err) { showError(err); }
+  }) });
+
+  const row = (j) => {
+    const [ic, cls] = JOB_ICON[j.status] || ['clock', ''];
+    const label = (STATUS[j.status] || [j.status])[0];
+    const later = j.status === 'queued' && validDate(j.next_attempt_at) && new Date(j.next_attempt_at) > Date.now();
+    const bar = j.status === 'running' && progressBar(j.bytes_done, j.bytes_total);
+    if (bar) bar.classList.add('dl');
+    return h('li', { class: 'item' },
+      h('span', { class: ['st', cls], role: 'img', title: label, 'aria-label': label }, icon(ic)),
+      h('div', null,
+        h('div', { class: 'path' }, j.path),
+        h('div', { class: 'meta' },
+          h('span', { class: 'mono ltr', title: 'میرور' }, j.mirror_id),
+          h('span', null, REASON[j.reason] || j.reason),
+          j.client_ip && h('a', { class: 'mono ltr', href: '#/requests' + qs({ ip: j.client_ip }), title: 'همهٔ درخواست‌های این آی‌پی' }, j.client_ip),
+          j.miss_count > 1 && h('span', null, `${fmtNum(j.miss_count)} درخواست`),
+          j.attempts > 1 && h('span', null, `${fmtNum(j.attempts)} تلاش`),
+          later && h('span', null, 'تلاش بعدی ' + fmtRel(j.next_attempt_at)),
+          h('span', { class: 'ltr', title: 'شمارهٔ ردیف' }, '#' + j.id))),
+      h('div', { class: 'side' }, bar || (j.bytes_total > 0 ? h('b', null, fmtBytes(j.bytes_total)) : null),
+        h('div', { class: 'faint' }, bar ? fmtBytes(j.bytes_done) : timeEl(j.updated_at))),
+      h('div', { class: 'acts' },
+        (j.status === 'queued' || j.status === 'running') && action('x', 'لغو', () => POST(`/jobs/${j.id}/cancel`), 'لغو شد'),
+        j.status === 'failed' && action('refresh', 'تلاش دوباره', () => POST(`/jobs/${j.id}/retry`), 'دوباره در صف قرار گرفت'),
+        j.status === 'failed' && action('trash', 'حذف از صف', () => api('DELETE', `/jobs/${j.id}`), 'از صف حذف شد')),
+      j.last_error && h('span', { class: 'err-text' },
+        (j.http_status && !j.last_error.includes(String(j.http_status)) ? `HTTP ${j.http_status} · ` : '') + j.last_error));
+  };
+
+  const render = (data, stats) => {
+    const sums = { queued: 0, running: 0, done: 0, failed: 0 };
+    for (const [id, s] of Object.entries(stats.mirrors || {})) {
+      if (st.mirror && st.mirror !== id) continue;
+      for (const k of Object.keys(sums)) sums[k] += (s.jobs || {})[k] || 0;
+    }
+    for (const k of Object.keys(sums)) statusSeg.count(k, sums[k], k === 'failed');
+    replace(body, data.jobs.length ? h('ul', { class: 'items' }, data.jobs.map(row)) : h('div', { class: 'empty' }, 'موردی در صف نیست'),
+      data.total > limit && pager(data.total, st.offset, limit, (o) => { st.offset = o; scroller().scrollTop = 0; refresh(); }));
   };
 
   let seq = 0;
@@ -1891,12 +2254,14 @@ async function pageJobs(ctx) {
     setQuery({ mirror: st.mirror, status: st.status, q: st.q, offset: st.offset || '' });
     const my = ++seq;
     try {
-      const data = await GET('/jobs' + qs({ mirror: st.mirror, status: st.status, q: st.q, limit, offset: st.offset }));
-      if (ctx.alive && my === seq) render(data);
+      const [data, stats] = await Promise.all([
+        GET('/jobs' + qs({ mirror: st.mirror, status: st.status, q: st.q, limit, offset: st.offset })), GET('/stats')]);
+      if (ctx.alive && my === seq) render(data, stats);
     } catch (e) { showError(e); }
   };
   await refresh();
-  const timer = setInterval(() => { if (auto.checked && !document.hidden) refresh(); }, 4000);
+  // Rows are rebuilt on refresh: leave them alone while one has the focus.
+  const timer = setInterval(() => { if (auto.checked && !document.hidden && !body.contains(document.activeElement)) refresh(); }, 4000);
   ctx.onDispose(() => clearInterval(timer));
 }
 
@@ -1917,11 +2282,10 @@ async function pageRequests(ctx) {
   let seq = 0;
   let busyLive = false;
 
-  const ip = h('input', { class: 'input sm ltr', type: 'search', placeholder: 'آی‌پی کاربر…', value: st.ip, 'aria-label': 'آی‌پی کاربر',
+  const ip = h('input', { class: 'input sm ltr', type: 'search', placeholder: 'آی‌پی کاربر', value: st.ip, 'aria-label': 'آی‌پی کاربر',
     spellcheck: 'false', oninput: debounce(() => { st.ip = ip.value.trim(); reload(); }, 350) });
   const setIP = (v) => { ip.value = st.ip = v; reload(); };
-  const source = h('select', { class: 'input sm', 'aria-label': 'پاسخ از', onchange: () => { st.source = source.value; reload(); } },
-    [['', 'لوکال و مبدأ'], ['hit', 'فقط لوکال'], ['miss', 'فقط مبدأ']].map(([v, l]) => h('option', { value: v, selected: st.source === v }, l)));
+  const source = segmented([['', 'همه'], ['hit', 'لوکال'], ['miss', 'مبدأ']], st.source, (v) => { st.source = v; reload(); }, 'پاسخ از');
   const STATUSES = [['', 'همهٔ وضعیت‌ها'], ['ok', 'موفق (2xx و 3xx)'], ['error', 'همهٔ خطاها'], ['4xx', 'خطاهای 4xx'], ['5xx', 'خطاهای 5xx'],
     ['200', '200'], ['206', '206'], ['304', '304'], ['401', '401'], ['403', '403'], ['404', '404'], ['499', '499 (قطع توسط کاربر)'], ['502', '502'], ['503', '503'], ['504', '504']];
   // A code from a row or the URL that is not in the list still needs an option.
@@ -1932,35 +2296,35 @@ async function pageRequests(ctx) {
   const status = h('select', { class: 'input sm', 'aria-label': 'وضعیت', onchange: () => { st.status = status.value; reload(); } });
   showStatus();
   const setStatus = (v) => { st.status = String(v); showStatus(); reload(); };
-  const search = h('input', { class: 'input sm search ltr', type: 'search', placeholder: 'جستجوی مسیر…', value: st.q, 'aria-label': 'جستجوی مسیر',
+  const search = h('input', { class: 'input sm search ltr', type: 'search', placeholder: 'مسیر', value: st.q, 'aria-label': 'جستجوی مسیر',
     oninput: debounce(() => { st.q = search.value.trim(); reload(); }, 350) });
   const live = h('input', { type: 'checkbox', checked: true, onchange: () => { if (live.checked) poll(); } });
   const summary = h('div', { class: 'req-summary', 'aria-live': 'off' });
   const tbody = h('tbody');
-  const wrap = h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-    h('thead', null, h('tr', null, ['زمان', 'پاسخ از', 'آی‌پی کاربر', 'میرور', 'مسیر', 'وضعیت', 'حجم', 'مدت']
-      .map((l, i) => h('th', { scope: 'col', class: i > 5 && 'num' }, l)))), tbody));
+  const wrap = h('div', { class: 'table-wrap' }, h('table', { class: ['table log', state.mirrors.length < 2 && 'solo'] },
+    h('thead', null, h('tr', null, ['زمان', 'پاسخ از', 'وضعیت', 'مسیر', 'میرور', 'آی‌پی کاربر', 'حجم', 'مدت']
+      .map((l, i) => h('th', { scope: 'col', class: i > 5 ? 'num' : i === 4 && 'm' }, l)))), tbody));
   const empty = h('div', { class: 'empty hidden' }, 'درخواستی با این فیلتر ثبت نشده است');
   const olderBtn = btn('درخواست‌های قدیمی‌تر', { size: 'sm', onclick: () => busy(olderBtn, loadOlder) });
   const foot = h('div', { class: 'pager hidden' }, h('span', { class: 'spacer' }), olderBtn, h('span', { class: 'spacer' }));
 
   replace(ctx.el,
-    h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'لاگ درخواست‌ها'),
-      h('p', null, 'درخواست‌های کاربران به همهٔ میرورها؛ برای دیدن درخواست‌های یک کاربر، آی‌پی او را بنویسید یا روی آن در جدول بزنید'))),
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'لاگ درخواست‌ها'),
+      h('p', null, 'روی آی‌پی یا کد وضعیت بزنید تا فقط همان‌ها بمانند')), h('span', { class: 'spacer' }), source),
     card(null, { flush: true, toolbar: h('div', { class: 'toolbar' }, ip,
-      mirrorSelect(st.mirror, (v) => { st.mirror = v; reload(); }, 'همهٔ میرورها'), source, status, search,
+      mirrorSelect(st.mirror, (v) => { st.mirror = v; reload(); }, 'همهٔ میرورها'), status, search,
       h('span', { class: 'spacer' }), h('label', { class: 'check small' }, live, 'زنده')) }, summary, wrap, empty, foot));
 
   const row = (e) => {
     const day = toDate(e.at).toDateString() === new Date().toDateString();
-    const tr = h('tr', null,
+    const tr = h('tr', { class: e.status >= 400 ? 'r-err' : e.hit && 'r-hit' },
       h('td', { class: 'nowrap', title: fmtDate(e.at) }, fmtTime(e.at),
-        !day && h('div', { class: 'faint small' }, toDate(e.at).toLocaleDateString(LOC, { month: 'short', day: 'numeric' }))),
-      h('td', { class: 'nowrap' }, h('span', { class: ['tag', 'fa', e.hit && 'hit'], title: e.hit ? 'HIT: از دیسک همین سرور' : 'MISS: از سرور مبدأ' }, e.hit ? 'لوکال' : 'مبدأ')),
+        !day && h('span', { class: 'faint small' }, ' · ', toDate(e.at).toLocaleDateString(LOC, { month: 'short', day: 'numeric' }))),
+      h('td', { class: 'nowrap' }, h('span', { class: ['from', e.hit && 'hit'], title: e.hit ? 'از دیسک همین سرور' : 'از سرور مبدأ' }, e.hit ? 'لوکال' : 'مبدأ')),
+      h('td', { class: 'nowrap' }, e.status ? h('button', { type: 'button', class: ['code-btn', e.status >= 400 && 'bad'], title: 'فقط درخواست‌های با این وضعیت', onclick: () => setStatus(e.status) }, e.status) : '—'),
+      h('td', { class: 'path' }, e.method && e.method !== 'GET' && h('b', null, e.method + ' '), e.path),
+      h('td', { class: 'ip muted m' }, e.mirror_id),
       h('td', { class: 'ip' }, e.ip ? h('button', { type: 'button', class: 'link', title: 'فقط درخواست‌های این آی‌پی', onclick: () => setIP(e.ip) }, e.ip) : '—'),
-      h('td', null, h('span', { class: 'chip' }, e.mirror_id)),
-      h('td', { class: 'path' }, e.method && e.method !== 'GET' && h('span', { class: 'faint' }, e.method + ' '), e.path),
-      h('td', { class: 'nowrap' }, e.status ? h('button', { type: 'button', class: ['badge', 'badge-btn', e.status >= 400 && 'bad'], title: 'فقط درخواست‌های با این وضعیت', onclick: () => setStatus(e.status) }, e.status) : '—'),
       h('td', { class: 'num' }, e.bytes > 0 ? fmtBytes(e.bytes) : '—'),
       h('td', { class: 'num faint' }, h('span', { class: 'ltr', dir: 'ltr' }, e.duration_ms >= 1000 ? fmtNum(Math.round(e.duration_ms / 100) / 10) + ' s' : fmtNum(e.duration_ms) + ' ms')));
     tr.dataset.id = e.id;
@@ -1970,11 +2334,13 @@ async function pageRequests(ctx) {
   const renderSummary = () => {
     if (!sum) { clear(summary); return; }
     const n = sum.hits + sum.misses;
+    const part = h('i');
+    part.style.transform = `scaleX(${n ? sum.hits / n : 0})`;
     replace(summary,
       h('span', null, h('b', null, fmtNum(n)), ' درخواست'),
-      h('span', null, h('span', { class: 'tag fa hit' }, 'لوکال'), ' ', fmtNum(sum.hits), ' · ', fmtBytes(sum.hit_bytes)),
-      h('span', null, h('span', { class: 'tag fa' }, 'مبدأ'), ' ', fmtNum(sum.misses), ' · ', fmtBytes(sum.miss_bytes)),
-      n > 0 && h('span', { class: 'faint' }, 'سهم لوکال ', fmtPct(sum.hits / n)));
+      n > 0 && h('div', { class: 'split', role: 'img', 'aria-label': 'سهم لوکال ' + fmtPct(sum.hits / n) }, part),
+      h('span', null, dot(true), h('span', { class: 'from hit' }, 'لوکال'), fmtNum(sum.hits), ' · ', fmtBytes(sum.hit_bytes)),
+      h('span', null, dot(false), h('span', { class: 'from' }, 'مبدأ'), fmtNum(sum.misses), ' · ', fmtBytes(sum.miss_bytes)));
   };
   const sync = (more) => {
     oldest = tbody.lastElementChild ? Number(tbody.lastElementChild.dataset.id) : null;
@@ -2033,7 +2399,7 @@ async function pageRequests(ctx) {
       tbody.prepend(...d.entries.map(row));
       let cut = false;
       // Do not pull rows away from someone reading further down.
-      while (window.scrollY < 400 && tbody.children.length > REQ_KEEP) { tbody.lastElementChild.remove(); cut = true; }
+      while (scroller().scrollTop < 400 && tbody.children.length > REQ_KEEP) { tbody.lastElementChild.remove(); cut = true; }
       renderSummary();
       sync(cut ? true : undefined);
     } catch { /* the connection indicator shows it; the next poll retries */ } finally { busyLive = false; }
@@ -2067,7 +2433,7 @@ async function pageFiles(ctx) {
   const bulk = h('div', { class: 'toolbar hidden' });
   const sortSel = h('select', { class: 'input sm', 'aria-label': 'مرتب‌سازی', onchange: () => { st.sort = sortSel.value; st.offset = 0; refresh(); } },
     FILE_SORTS.map(([v, l]) => h('option', { value: v, selected: st.sort === v }, l)));
-  const search = h('input', { class: 'input sm search ltr', type: 'search', placeholder: 'جستجوی مسیر…', value: st.q, 'aria-label': 'جستجو',
+  const search = h('input', { class: 'input sm search ltr', type: 'search', placeholder: 'مسیر', value: st.q, 'aria-label': 'جستجو',
     oninput: debounce(() => { st.q = search.value.trim(); st.offset = 0; refresh(); }, 300) });
   const toolbar = h('div', null,
     h('div', { class: 'toolbar' },
@@ -2102,8 +2468,8 @@ async function pageFiles(ctx) {
   } });
 
   replace(ctx.el,
-    h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'فایل‌ها'),
-      h('p', null, 'فایل‌های ذخیره‌شده روی دیسک؛ حذف، دانلود دوباره یا بازبینی فوری.')),
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'فایل‌ها'),
+      h('p', null, 'آنچه روی دیسک این سرور ذخیره شده است')),
     h('span', { class: 'spacer' }), reconcileBtn, purgeBtn),
     card(null, { flush: true, toolbar }, body));
 
@@ -2190,23 +2556,22 @@ async function pageEvents(ctx) {
   ctx.title('رویدادها');
   const st = { level: ctx.query.get('level') || 'info', q: ctx.query.get('q') || '' };
   const body = h('div');
-  const lvl = h('select', { class: 'input sm', 'aria-label': 'سطح', onchange: () => { st.level = lvl.value; refresh(); } },
-    [['info', 'همه (اطلاعات و بالاتر)'], ['warn', 'هشدار و خطا'], ['error', 'فقط خطا']].map(([v, l]) => h('option', { value: v, selected: st.level === v }, l)));
-  const search = h('input', { class: 'input sm search ltr', type: 'search', placeholder: 'جستجو در پیام‌ها…', value: st.q, 'aria-label': 'جستجو',
+  const lvl = segmented([['info', 'همه'], ['warn', 'هشدار و خطا'], ['error', 'فقط خطا']], st.level, (v) => { st.level = v; refresh(); }, 'سطح');
+  const search = h('input', { class: 'input sm search ltr', type: 'search', placeholder: 'متن پیام', value: st.q, 'aria-label': 'جستجو',
     oninput: debounce(() => { st.q = search.value.trim(); refresh(); }, 300) });
   const auto = h('input', { type: 'checkbox', checked: true });
   replace(ctx.el,
-    h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'رویدادها'),
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'رویدادها'),
       h('p', null, 'آخرین رویدادهای سرویس از زمان راه‌اندازی (حداکثر 3000 مورد در حافظه). گزارش کامل در journalctl -u livemirror.'))),
     card(null, { flush: true, toolbar: h('div', { class: 'toolbar' }, lvl, search, h('span', { class: 'spacer' }),
-      h('label', { class: 'check small' }, auto, 'به‌روزرسانی خودکار'),
+      h('label', { class: 'check small' }, auto, 'زنده'),
       btn('', { icon: 'refresh', size: 'sm', title: 'به‌روزرسانی', onclick: () => refresh() })) }, body));
 
   const render = (list) => {
     replace(body, table([{ label: 'زمان' }, { label: 'سطح' }, { label: 'پیام' }, { label: 'جزئیات' }],
       list.map(e => h('tr', null,
         h('td', { class: 'nowrap', title: fmtDate(e.time) }, fmtTime(e.time)),
-        h('td', null, h('span', { class: ['badge plain lvl', LEVEL_CLS[e.level]] }, e.level)),
+        h('td', null, h('span', { class: ['badge lvl', LEVEL_CLS[e.level]] }, e.level)),
         h('td', { class: 'ltr' }, e.msg),
         h('td', { class: 'attrs' }, Object.entries(e.attrs || {}).map(([k, v], i) => [i ? '  ' : '', h('b', null, k), '=',
           typeof v === 'object' ? JSON.stringify(v) : String(v)])))),
@@ -2232,7 +2597,7 @@ async function pageAudit(ctx) {
   let offset = parseInt(ctx.query.get('offset'), 10) || 0;
   const body = h('div');
   replace(ctx.el,
-    h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'گزارش ممیزی'),
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'گزارش ممیزی'),
       h('p', null, 'همهٔ ورودها و تغییراتی که از پنل یا خط فرمان انجام شده است'))),
     card(null, { flush: true }, body));
   const refresh = async () => {
@@ -2243,7 +2608,7 @@ async function pageAudit(ctx) {
       data.entries.map(e => h('tr', null,
         h('td', { class: 'nowrap' }, fmtDate(e.at)),
         h('td', null, e.ok ? h('span', { class: 'badge good' }, 'موفق') : h('span', { class: 'badge bad' }, 'ناموفق')),
-        h('td', { class: 'ltr' }, e.action),
+        h('td', { class: 'ltr mono' }, e.target && e.action.endsWith(' ' + e.target) ? e.action.slice(0, -e.target.length - 1) : e.action),
         h('td', { class: 'ltr mono' }, e.target),
         h('td', { class: 'attrs' }, e.detail),
         h('td', { class: 'ltr mono' }, e.ip))), 'رویدادی ثبت نشده است'),
@@ -2334,7 +2699,7 @@ function updateAlertBadge(n) {
 }
 
 function alertItem(a) {
-  return h('div', { class: ['alert-item', 'sev-' + a.severity] },
+  return h('div', { class: 'alert-item' }, h('span', { class: ['st', (SEV[a.severity] || [])[1]] }, icon('bell')), h('div', null,
     h('div', { class: 'alert-item-head' }, sevBadge(a.severity), h('b', null, bidiText(a.title)),
       a.status !== 'firing' && alertStatusBadge(a)),
     a.message && h('div', { class: 'msg' }, bidiText(a.message)),
@@ -2343,7 +2708,7 @@ function alertItem(a) {
       a.subject && h('span', { class: 'chip' }, a.subject),
       h('span', null, 'از ', timeEl(a.started_at)),
       h('span', null, a.notifications ? `${fmtNum(a.notifications)} اعلان ارسال شد` : 'هنوز اعلانی ارسال نشده'),
-      a.last_notified_at && h('span', null, 'آخرین اعلان ', timeEl(a.last_notified_at))));
+      a.last_notified_at && h('span', null, 'آخرین اعلان ', timeEl(a.last_notified_at)))));
 }
 
 // Origin probes and certificate expiry per mirror.
@@ -2439,7 +2804,7 @@ async function pageAlerts(ctx) {
   const tabCount = h('span', { class: 'count hidden' });
   const body = h('div', { class: 'stack' });
   replace(ctx.el,
-    h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'هشدارها'), statusLine), h('span', { class: 'spacer' }), muteBox),
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'هشدارها'), statusLine), h('span', { class: 'spacer' }), muteBox),
     h('div', { class: 'tabs', role: 'tablist' }, TABS.map(([k, l]) => h('button', {
       type: 'button', role: 'tab', 'aria-selected': k === tab ? 'true' : 'false',
       onclick: () => go('/alerts', k === 'active' ? null : { tab: k }),
@@ -2780,7 +3145,7 @@ async function alertRules(ctx, body) {
   };
   const msg = h('div', { class: 'hidden', role: 'alert' });
   const saveBtn = btn('ذخیرهٔ تنظیمات', { kind: 'primary', icon: 'check', type: 'submit' });
-  const form = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => {
+  const form = h('form', { class: 'fsecs', novalidate: true, onsubmit: (e) => {
     e.preventDefault();
     msg.className = 'hidden';
     const rules = {};
@@ -2802,14 +3167,13 @@ async function alertRules(ctx, body) {
       } catch (err) { errorBox(msg, err); }
     });
   } },
-  card('تنظیمات کلی', {},
+  section('ارسال اعلان', { sub: 'هشدارها در هر حال ارزیابی و در پنل ثبت می‌شوند' },
     h('div', { class: 'form-grid' },
-      h('div', { class: 'full' }, h('label', { class: 'check' }, g.enabled, 'ارسال اعلان به کانال‌ها فعال باشد'),
-        h('div', { class: 'hint faint small' }, 'هشدارها در هر حال ارزیابی و در پنل ثبت می‌شوند')),
+      h('div', { class: 'full' }, h('label', { class: 'check' }, g.enabled, 'ارسال اعلان به کانال‌ها فعال باشد')),
       field('یادآوری هشدار ادامه‌دار هر', g.repeat, 'اگر مشکل برطرف نشود، پس از این مدت دوباره اعلان ارسال می‌شود (0 = هرگز؛ حداقل 5m).'),
       h('div', { class: 'align-end' }, h('label', { class: 'check' }, g.resolved, 'اعلان «برطرف شد» هم ارسال شود')))),
-  card('قوانین', { sub: 'هر قانون با شدت خودش به کانال‌هایی ارسال می‌شود که آن شدت را می‌پذیرند' },
-    h('div', { class: 'stack' },
+  section('قوانین', { sub: 'هر قانون با شدت خودش به کانال‌هایی ارسال می‌شود که آن شدت را می‌پذیرند' },
+    h('div', { class: 'rule-list' },
       block('disk_low', 'فضای آزاد فایل‌سیستم میرور کم شود یا مصرف از سهمیهٔ تعیین‌شده بگذرد. با رسیدن به هر کدام از دو آستانهٔ فضای آزاد هشدار داده می‌شود؛ 0 یعنی آن آستانه خاموش است.',
         field('فضای آزاد کمتر از (٪)', p.free, '0 = خاموش'), field('یا فضای آزاد کمتر از (گیگابایت)', p.freeGB, '0 = خاموش؛ برای دیسک‌های بزرگ مناسب‌تر از درصد'),
         field('مصرف سهمیه دست‌کم (٪)', p.quota)),
@@ -2825,7 +3189,7 @@ async function alertRules(ctx, body) {
       block('daemon_start', 'سرویس LiveMirror (دوباره) راه‌اندازی شود؛ برای آگاهی از ری‌استارت‌های ناخواسته.'),
       block('backup_failed', 'پشتیبان خودکار دیتابیس (روزانه) نوشته نشود'))),
   msg,
-  h('div', { class: 'form-actions' }, saveBtn));
+  h('div', { class: 'savebar' }, saveBtn));
   append(body, [form]);
 }
 
@@ -2947,15 +3311,14 @@ async function pageSettings(ctx) {
     h('dd', { class: /^[\x20-\x7e]*$/.test(String(v)) ? 'ltr mono' : null }, String(v))]));
 
   replace(ctx.el,
-    h('div', { class: 'page-head' }, h('div', null, h('h2', null, 'تنظیمات'),
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'تنظیمات'),
       h('p', null, 'حساب مدیر: ', h('b', { class: 'ltr' }, me.user)))),
-    h('div', { class: 'grid grid-2' },
-      card('تغییر رمز عبور', {}, pwForm),
-      card('ورود دومرحله‌ای (TOTP)', {}, totpBox)),
-    h('div', { class: 'stack', css: { marginTop: '16px' } },
-      card('نشست‌های فعال', { flush: true, actions: othersBtn }, sessBox),
+    h('div', { class: 'fsecs' },
+      section('رمز عبور', { sub: 'با تغییر رمز، نشست‌های دیگر خارج می‌شوند' }, pwForm),
+      section('ورود دومرحله‌ای', { sub: 'کد یک‌بارمصرف از برنامهٔ احراز هویت (TOTP)' }, totpBox),
+      section('نشست‌های فعال', { flush: true, sub: 'دستگاه‌هایی که اکنون وارد پنل هستند', actions: othersBtn }, sessBox),
       backupCard(ctx),
-      card('اطلاعات سیستم', {}, sysBox)));
+      section('سیستم', { sub: 'از فایل پیکربندی سرویس خوانده می‌شود' }, sysBox)));
   loadSessions();
 }
 
@@ -2990,7 +3353,7 @@ function backupCard(ctx) {
     try { const b = await POST('/backups'); toast('نسخهٔ پشتیبان ساخته شد', { detail: b.name }); load(); } catch (e) { showError(e); }
   }) });
   load();
-  return card('پشتیبان دیتابیس', { flush: false, actions: now }, box);
+  return section('پشتیبان دیتابیس', { sub: 'تنظیمات، صف و آمار', actions: now }, box);
 }
 
 function uaText(ua) {
