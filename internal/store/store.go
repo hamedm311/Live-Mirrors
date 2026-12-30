@@ -310,6 +310,10 @@ func marshalAuth(a *model.OriginAuth) string {
 }
 
 func (s *Store) ListMirrors(ctx context.Context) ([]model.Mirror, error) {
+	checks, err := s.CheckRules(ctx)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+mirrorCols+` FROM mirrors ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -321,16 +325,22 @@ func (s *Store) ListMirrors(ctx context.Context) ([]model.Mirror, error) {
 		if err != nil {
 			return nil, err
 		}
+		m.CheckRules = checks
 		out = append(out, m)
 	}
 	return out, rows.Err()
 }
 
 func (s *Store) GetMirror(ctx context.Context, id string) (model.Mirror, error) {
+	checks, err := s.CheckRules(ctx)
+	if err != nil {
+		return model.Mirror{}, err
+	}
 	m, err := scanMirror(s.db.QueryRowContext(ctx, `SELECT `+mirrorCols+` FROM mirrors WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
+	m.CheckRules = checks
 	return m, err
 }
 

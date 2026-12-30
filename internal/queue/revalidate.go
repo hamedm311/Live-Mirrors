@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"livemirror/internal/fetcher"
+	"livemirror/internal/model"
 	"livemirror/internal/pathutil"
 	"livemirror/internal/store"
 )
@@ -73,7 +74,6 @@ func (m *Manager) checkFile(ctx context.Context, f store.FileRecord) {
 		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, time.Time{}, "")
 		return
 	}
-	next := now.Add(pol.Revalidate)
 	dest, err := pathutil.FSPath(mir.Root, f.Path)
 	if err != nil {
 		return
@@ -99,6 +99,10 @@ func (m *Manager) checkFile(ctx context.Context, f store.FileRecord) {
 	if ctx.Err() != nil {
 		return
 	}
+	if cur, ok := m.mirror(f.MirrorID); ok { // the rules may have changed meanwhile
+		pol = cur.Policy(f.Path)
+	}
+	next := nextCheck(pol, now)
 	m.counters.Checks.Add(1)
 	mc := m.mc(f.MirrorID)
 	mc.Checks.Add(1)
@@ -107,7 +111,10 @@ func (m *Manager) checkFile(ctx context.Context, f store.FileRecord) {
 	case err != nil:
 		m.counters.CheckErrors.Add(1)
 		mc.CheckErrors.Add(1)
-		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, now.Add(min(pol.Revalidate, 30*time.Minute)), err.Error())
+		if soon := now.Add(30 * time.Minute); next.After(soon) {
+			next = soon
+		}
+		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, next, err.Error())
 		log.Warn("revalidation failed", "err", err)
 	case res.Gone:
 		// Keep serving the local copy: an origin dropping old releases must
@@ -139,16 +146,37 @@ func (m *Manager) ScheduleCheck(ctx context.Context, mirrorID, p string) error {
 // RecomputeChecks re-derives the revalidation schedule of a mirror after its
 // settings or rules changed.
 func (m *Manager) RecomputeChecks(ctx context.Context, mirrorID string) {
+	m.recomputeChecks(ctx, mirrorID, nil)
+}
+
+// CheckRulesChanged re-derives the schedule of the files that the server's
+// check rules treat differently than before, and leaves all others alone.
+func (m *Manager) CheckRulesChanged(ctx context.Context, before []model.Mirror) {
+	for _, old := range before {
+		m.recomputeChecks(ctx, old.ID, &old)
+	}
+}
+
+func (m *Manager) recomputeChecks(ctx context.Context, mirrorID string, before *model.Mirror) {
+	// One at a time, each with the settings of that moment: the last one to
+	// write is never one that started with older settings.
+	m.recomputeMu.Lock()
+	defer m.recomputeMu.Unlock()
 	mir, ok := m.mirror(mirrorID)
 	if !ok {
 		return
 	}
-	n, err := m.st.RecomputeNextChecks(ctx, mirrorID, func(p string) time.Duration { return mir.Policy(p).Revalidate })
+	n, err := m.st.RecomputeNextChecks(ctx, mirrorID, func(p string) (time.Duration, bool) {
+		d := mir.Policy(p).Revalidate
+		return d, before == nil || before.Policy(p).Revalidate != d
+	})
 	if err != nil {
 		m.log.Error("recompute revalidation schedule", "mirror", mirrorID, "err", err)
 		return
 	}
-	m.log.Info("revalidation schedule recomputed", "mirror", mirrorID, "files", n)
+	if before == nil || n > 0 {
+		m.log.Info("revalidation schedule recomputed", "mirror", mirrorID, "files", n)
+	}
 	signal(m.revalWake)
 	signal(m.diskWake)
 }

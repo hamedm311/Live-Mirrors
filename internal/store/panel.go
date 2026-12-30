@@ -206,3 +206,30 @@ func (s *Store) SetPanelSite(ctx context.Context, p model.PanelSite) error {
 	b, _ := json.Marshal(p)
 	return s.SetSetting(ctx, keyPanelSite, string(b))
 }
+
+const keyCheckRules = "check_rules"
+
+// CheckRules returns the server's rules for how often files are re-checked.
+func (s *Store) CheckRules(ctx context.Context) ([]model.CheckRule, error) {
+	v, ok, err := s.GetSetting(ctx, keyCheckRules)
+	if err != nil || !ok {
+		return nil, err
+	}
+	var rules []model.CheckRule
+	if err := json.Unmarshal([]byte(v), &rules); err != nil {
+		return nil, fmt.Errorf("check rules setting: %w", err)
+	}
+	return rules, nil
+}
+
+// SetCheckRules stores normalized rules; none removes the setting.
+func (s *Store) SetCheckRules(ctx context.Context, rules []model.CheckRule) error {
+	if len(rules) == 0 {
+		return s.DeleteSetting(ctx, keyCheckRules)
+	}
+	b, err := json.Marshal(rules)
+	if err != nil {
+		return err
+	}
+	return s.SetSetting(ctx, keyCheckRules, string(b))
+}

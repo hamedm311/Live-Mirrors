@@ -29,6 +29,8 @@ type Desired struct {
 	// it a mirror uses the same directory as on the primary.
 	DataDir string        `json:"data_dir,omitempty"`
 	Mirrors []MirrorState `json:"mirrors"`
+	// CheckRules are the primary's rules for all mirrors.
+	CheckRules []model.CheckRule `json:"check_rules,omitempty"`
 	// Paths are the primary's file locations, which hand-edited nginx
 	// configurations contain and which may differ on the node.
 	Paths nginxconf.Paths `json:"paths"`

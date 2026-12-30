@@ -47,6 +47,8 @@ type Host interface {
 	// ApplyMirrors makes mirrors the complete configuration: nginx first,
 	// then the database.
 	ApplyMirrors(ctx context.Context, mirrors []model.Mirror) error
+	// ApplyCheckRules makes rules the complete set of check rules.
+	ApplyCheckRules(ctx context.Context, rules []model.CheckRule) error
 	// Rerender generates the nginx configuration again and reloads nginx.
 	Rerender(ctx context.Context) error
 }
@@ -99,6 +101,9 @@ type agentState struct {
 	Primary   string    `json:"primary,omitempty"`
 	PanelURL  string    `json:"panel_url,omitempty"`
 	Name      string    `json:"name,omitempty"`
+	// Version applied it. Another one may understand more of the
+	// configuration, so it asks for it again (see serveStatus).
+	Version string `json:"version,omitempty"`
 }
 
 type pendingKey struct {
@@ -511,6 +516,9 @@ func (a *Agent) serveStatus(r *http.Request) (any, error) {
 	}
 	a.mu.RLock()
 	s := Status{Revision: a.state.Revision, AppliedAt: a.state.AppliedAt, Channel: a.cert.Leaf.NotAfter}
+	if a.state.Version != a.Version {
+		s.Revision = ""
+	}
 	if a.id != nil {
 		s.ID = a.id.ID
 	}
@@ -645,6 +653,13 @@ func (a *Agent) serveState(r *http.Request) (any, error) {
 	if err := a.Host.ApplyMirrors(r.Context(), list); err != nil {
 		return nil, err
 	}
+	rules, err := model.NormalizeCheckRules(in.CheckRules)
+	if err != nil {
+		return nil, fmt.Errorf("check rules: %w", err)
+	}
+	if err := a.Host.ApplyCheckRules(r.Context(), rules); err != nil {
+		return nil, fmt.Errorf("check rules: %w", err)
+	}
 	for _, old := range before {
 		if _, ok := a.certInPlace(old.ID); ok && !hasMirror(list, old.ID) {
 			if err := runHelper(r.Context(), a.Certs, nil, "remove", old.ID); err != nil {
@@ -653,7 +668,7 @@ func (a *Agent) serveState(r *http.Request) (any, error) {
 		}
 	}
 	st := agentState{Revision: in.Revision, AppliedAt: time.Now().UTC().Round(time.Second),
-		Primary: in.Primary, PanelURL: in.PanelURL, Name: in.Name}
+		Primary: in.Primary, PanelURL: in.PanelURL, Name: in.Name, Version: a.Version}
 	b, _ := json.Marshal(st)
 	if err := a.Store.SetSetting(r.Context(), stateKey, string(b)); err != nil {
 		return nil, err

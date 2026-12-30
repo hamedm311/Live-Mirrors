@@ -46,6 +46,9 @@ func (m *Manager) desired(ctx context.Context, n store.Node, o options) (Desired
 	if err != nil {
 		return d, nil, nil, err
 	}
+	if d.CheckRules, err = m.Store.CheckRules(ctx); err != nil {
+		return d, nil, nil, err
+	}
 	bundles := map[string]Certificate{}
 	var warnings []Warning
 	for _, mir := range list {

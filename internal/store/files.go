@@ -394,51 +394,109 @@ func (s *Store) ScheduleCheck(ctx context.Context, mirrorID, path string) error 
 	return nil
 }
 
-// RecomputeNextChecks re-derives next_check_at for every file of a mirror
-// (after its revalidation settings or rules changed).
-func (s *Store) RecomputeNextChecks(ctx context.Context, mirrorID string, ttl func(path string) time.Duration) (int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT path, fetched_at, checked_at FROM files WHERE mirror_id=?`, mirrorID)
+// The database has a single connection, so long scans and updates go in
+// batches: downloads and the panel get their turn in between.
+const (
+	scanBatch   = 10000
+	updateBatch = 2000
+)
+
+type pathCheck struct {
+	path                    string
+	fetched, checked, check int64
+}
+
+func (s *Store) checksAfter(ctx context.Context, mirrorID, after string) ([]pathCheck, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT path, fetched_at, checked_at, next_check_at FROM files
+		WHERE mirror_id=? AND path>? ORDER BY path LIMIT ?`, mirrorID, after, scanBatch)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	type upd struct {
-		path string
-		next int64
-	}
-	var updates []upd
+	defer rows.Close()
+	var out []pathCheck
 	for rows.Next() {
-		var p string
-		var fetched, checked int64
-		if err := rows.Scan(&p, &fetched, &checked); err != nil {
-			rows.Close()
-			return 0, err
+		var c pathCheck
+		if err := rows.Scan(&c.path, &c.fetched, &c.checked, &c.check); err != nil {
+			return nil, err
 		}
-		var next int64
-		if d := ttl(p); d > 0 {
-			next = max(fetched, checked) + int64(d/time.Second)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// EachPath calls fn with the path of every stored file of a mirror.
+func (s *Store) EachPath(ctx context.Context, mirrorID string, fn func(path string)) error {
+	for after := ""; ; {
+		list, err := s.checksAfter(ctx, mirrorID, after)
+		if err != nil {
+			return err
 		}
-		updates = append(updates, upd{p, next})
+		for _, c := range list {
+			fn(c.path)
+		}
+		if len(list) < scanBatch {
+			return nil
+		}
+		after = list[len(list)-1].path
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, err
+}
+
+// RecomputeNextChecks re-derives next_check_at for the files of a mirror
+// (after its revalidation settings or rules changed) and returns how many got
+// another time. ttl returns the interval of a file (0 = never) and whether its
+// schedule should be touched at all.
+func (s *Store) RecomputeNextChecks(ctx context.Context, mirrorID string, ttl func(path string) (time.Duration, bool)) (int, error) {
+	changed := 0
+	for after := ""; ; {
+		list, err := s.checksAfter(ctx, mirrorID, after)
+		if err != nil {
+			return changed, err
+		}
+		updates := make([]pathCheck, 0, len(list))
+		for _, c := range list {
+			d, ok := ttl(c.path)
+			if !ok {
+				continue
+			}
+			var next int64
+			if d > 0 {
+				next = max(c.fetched, c.checked) + int64(d/time.Second)
+			}
+			if next != c.check {
+				c.check = next
+				updates = append(updates, c)
+			}
+		}
+		for batch := range slices.Chunk(updates, updateBatch) {
+			if err := s.setNextChecks(ctx, mirrorID, batch); err != nil {
+				return changed, err
+			}
+			changed += len(batch)
+		}
+		if len(list) < scanBatch {
+			return changed, nil
+		}
+		after = list[len(list)-1].path
 	}
+}
+
+func (s *Store) setNextChecks(ctx context.Context, mirrorID string, list []pathCheck) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer tx.Rollback()
 	stmt, err := tx.PrepareContext(ctx, `UPDATE files SET next_check_at=? WHERE mirror_id=? AND path=?`)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer stmt.Close()
-	for _, u := range updates {
-		if _, err := stmt.ExecContext(ctx, u.next, mirrorID, u.path); err != nil {
-			return 0, err
+	for _, c := range list {
+		if _, err := stmt.ExecContext(ctx, c.check, mirrorID, c.path); err != nil {
+			return err
 		}
 	}
-	return len(updates), tx.Commit()
+	return tx.Commit()
 }
 
 // FileTouch aggregates HITs of one file.

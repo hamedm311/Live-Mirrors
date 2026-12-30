@@ -51,6 +51,22 @@ Mirrors:
                                 PATTERN: *.txt (file name) | /a/*/b.tgz (full path) | /latest/ (prefix)
     -tls-cert FILE -tls-key FILE
 
+Check rules (how often certain files are compared with the origin, for all mirrors):
+  rules [list]
+  rules add -every DUR [rule flags] PATTERN...
+  rules set <id> [-every DUR] [rule flags] [PATTERN...]   change what is given
+  rules rm <id>...
+
+  rule flags:
+    -name TEXT                  what the rule is for
+    -mirror ID[,ID] | all       only these mirrors (default: all, also future ones)
+    -except ID[,ID]             every mirror but these
+    -override                   also win over rules of the mirrors themselves
+    -position N                 place in the list; the first matching rule decides
+    -enable | -disable
+                                PATTERN: repomd.xml | *.db (file name) | repodata/*.xml (end of
+                                the path) | repodata/ (below such a directory) | /a/ | /a/*/b.tgz
+
 Queue:
   prefetch [-force] <id> <path>...   queue files without waiting for a miss
   jobs [-status S] [-mirror ID] [-q TEXT] [-limit N] [-offset N]

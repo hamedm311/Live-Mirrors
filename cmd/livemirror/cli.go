@@ -38,6 +38,8 @@ func runCLI(g globals, args []string) error {
 		return cmdStats(g, c)
 	case "files", "file":
 		return cmdFiles(g, c, args[1:])
+	case "rules", "rule":
+		return cmdRules(g, c, args[1:])
 	case "disk":
 		return cmdDisk(g, c)
 	case "traffic":

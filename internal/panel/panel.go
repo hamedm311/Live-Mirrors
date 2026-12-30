@@ -231,6 +231,8 @@ func (s *Server) Handler() http.Handler {
 
 	// Everything else of the admin API, behind authentication + audit.
 	mux.Handle("/api/v1/", s.authed(s.audited(s.apiMux.ServeHTTP)))
+	// Changes nothing and is asked for while typing: not worth an audit entry.
+	mux.HandleFunc("POST /api/v1/check-rules/preview", s.authed(s.apiMux.ServeHTTP))
 	// These carry the password of another server.
 	mux.HandleFunc("POST /api/v1/nodes", s.authed(s.audited(s.overTLS(s.apiMux.ServeHTTP))))
 	mux.HandleFunc("POST /api/v1/nodes/{id}/setup", s.authed(s.audited(s.overTLS(s.apiMux.ServeHTTP))))

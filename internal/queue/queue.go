@@ -87,6 +87,8 @@ type Manager struct {
 	revalWake chan struct{}
 	diskWake  chan struct{}
 
+	recomputeMu sync.Mutex // see recomputeChecks
+
 	mu        sync.Mutex
 	active    map[int64]*active
 	perMirror map[string]int
@@ -717,6 +719,9 @@ func (m *Manager) process(ctx context.Context, a *active) {
 		m.mc(job.MirrorID).Retried.Add(1)
 		log.Warn("download failed, will retry", "err", err, "retry_in", delay.String())
 		return
+	}
+	if cur, ok := m.mirror(job.MirrorID); ok { // the rules may have changed meanwhile
+		pol = cur.Policy(job.Path)
 	}
 	if err := m.st.MarkDone(db, job, store.FileMeta{Size: res.Size, ETag: res.ETag,
 		LastModified: res.LastModified, ContentType: res.ContentType, SHA256: res.SHA256,

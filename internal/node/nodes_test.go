@@ -267,6 +267,29 @@ func TestNodeFollowsPrimary(t *testing.T) {
 	b.Applier = nginxconf.NewApplier(b.Nginx)
 	sync()
 
+	// Check rules of the primary hold on the node, which can not change them.
+	rules := map[string]any{"rules": []any{map[string]any{"match": []string{"repomd.xml"}, "every": "1h", "enabled": true}}}
+	a.do(200, "PUT", "/api/v1/check-rules", rules)
+	sync()
+	mirrors, err := b.Store.ListMirrors(t.Context())
+	if err != nil || len(mirrors) != 1 || mirrors[0].Policy("/x/repomd.xml").Revalidate != time.Hour {
+		t.Fatalf("the check rule did not reach the node: %+v %v", mirrors, err)
+	}
+	b.do(409, "PUT", "/api/v1/check-rules", rules)
+
+	// After an update the node asks for the configuration again: the version
+	// before may have ignored a part of it.
+	if err := b.Store.SetCheckRules(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	b.Agent.Version = "v1.0.1"
+	if v := sync(); v["in_sync"] != true {
+		t.Fatalf("after an update of the node: %v", v)
+	}
+	if got, _ := b.Store.CheckRules(t.Context()); len(got) != 1 {
+		t.Errorf("the check rules were not sent again after an update: %v", got)
+	}
+
 	// Cached files.
 	files := map[string]string{"/a.txt": "alpha", "/dir/b.bin": strings.Repeat("b", 300_000)}
 	for p, body := range files {

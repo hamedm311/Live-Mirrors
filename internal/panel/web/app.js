@@ -409,6 +409,7 @@ const NAV = [
   { label: 'سرویس' },
   { path: '/mirrors', label: 'میرورها', icon: 'server' },
   { path: '/files', label: 'فایل‌ها', icon: 'folder' },
+  { path: '/checks', label: 'بازبینی', icon: 'clock' },
   { path: '/jobs', label: 'صف دانلود', icon: 'download', badge: ['nav-failed', 'دانلودهای ناموفق'] },
   { path: '/nodes', label: 'Node', icon: 'nodes' },
   { label: 'پایش' },
@@ -431,6 +432,7 @@ const ROUTES = [
   [/^\/jobs$/, () => pageJobs, '/jobs'],
   [/^\/requests$/, () => pageRequests, '/requests'],
   [/^\/files$/, () => pageFiles, '/files'],
+  [/^\/checks$/, () => pageChecks, '/checks'],
   [/^\/nodes$/, () => pageNodes, '/nodes'],
   [/^\/nodes\/new$/, () => pageNodeNew, '/nodes'],
   [/^\/nodes\/([^/]+)$/, () => pageNode, '/nodes'],
@@ -1750,6 +1752,9 @@ async function pageMirrorEdit(ctx) {
   (m.rules || []).forEach(addRule);
   emptyRules();
 
+  const shared = h('div');
+  sharedChecks(id || '', shared);
+
   const collect = () => {
     const errs = [];
     const size = (el, label) => {
@@ -1817,7 +1822,7 @@ async function pageMirrorEdit(ctx) {
     rulesBox, rulesEmpty,
     h('p', { class: 'faint small', css: { marginBottom: 0 } },
       'الگوها: ', h('code', null, '*.txt'), ' (نام فایل)، ', h('code', null, '/services/'), ' (پیشوند مسیر)، ',
-      h('code', null, '/a/*/b.tar.gz'), ' (الگوی کامل مسیر)')),
+      h('code', null, '/a/*/b.tar.gz'), ' (الگوی کامل مسیر)'), shared),
   section('HTTPS', { sub: 'گواهی Let\'s Encrypt یا مسیر گواهی دلخواه' },
     h('div', { class: 'form-grid' },
       field('فایل گواهی (fullchain)', f.cert),
@@ -1852,6 +1857,261 @@ async function pageMirrorEdit(ctx) {
     form.querySelectorAll('input, select, textarea, button').forEach(el => { el.disabled = true; });
     form.querySelector('.savebar').classList.add('hidden');
   }
+}
+
+// ================================================================ check rules
+
+// How often certain files are compared with the origin, for all mirrors at
+// once. The list is read from the top, so it is drawn as a cascade that ends
+// at what every mirror does by itself.
+
+const CHECK_PRESETS = [
+  ['مخزن RPM', 'نمایهٔ مخزن‌های RPM', ['repomd.xml', 'repomd.xml.asc']],
+  // These name each other's checksums: one alone being newer breaks apt.
+  ['مخزن APT', 'نمایهٔ مخزن‌های APT', ['InRelease', 'Release', 'Release.gpg', 'Packages*', 'Sources*']],
+  ['Alpine و Arch', 'نمایهٔ مخزن‌های Alpine و Arch', ['APKINDEX.tar.gz', '*.db', '*.db.sig', '*.files']],
+];
+const CHECK_TIMES = [['15m', '15 دقیقه'], ['1h', '1 ساعت'], ['6h', '6 ساعت'], ['24h', '1 روز'], ['7d', '7 روز'], ['0', 'هرگز']];
+
+const CHECK_ERR_FA = [
+  [/^the check rules were changed meanwhile$/, 'قانون‌ها همین الان از جای دیگری تغییر کردند؛ فهرست به‌روز شد، دوباره امتحان کنید'],
+  [/at least one file pattern/, 'دست‌کم نام یک فایل را بنویسید'],
+  [/at most \d+ file patterns/, 'تعداد الگوهای یک قانون زیاد است (حداکثر 50)'],
+  [/at most \d+ rules/, 'تعداد قانون‌ها به سقف 100 رسیده است'],
+  [/invalid pattern "(.*)"/, (m) => `الگوی ${ltr(m[1])} درست نیست`],
+  [/the interval must be/, 'زمان باید 0 (هرگز) یا دست‌کم 1m باشد'],
+  [/invalid duration/, 'زمان درست نیست؛ نمونه: 30m، 1h، 7d'],
+  [/the name must be/, 'عنوان باید یک خط و حداکثر 80 نویسه باشد'],
+];
+function checkError(err) {
+  for (const [re, fa] of CHECK_ERR_FA) {
+    const m = re.exec(err.message || '');
+    if (m) return typeof fa === 'function' ? fa(m) : fa;
+  }
+  return translateError(err.message) || err.message;
+}
+
+const everyText = (d) => !d || d === '0' ? 'هرگز' : 'هر ' + goDurFa(d);
+const patChips = (list) => list.map(p => h('span', { class: 'chip' }, p));
+
+function checkScope(r) {
+  const ids = (list) => h('span', { class: 'ltr mono' }, list.join('  '));
+  if ((r.mirrors || []).length) return ['فقط ', ids(r.mirrors)];
+  if ((r.except || []).length) return ['همهٔ میرورها به‌جز ', ids(r.except)];
+  return 'همهٔ میرورها';
+}
+
+function checkRate(perDay) {
+  return perDay >= 48 ? `حدود ${fmtNum(Math.round(perDay / 24))} بررسی در ساعت` : `حدود ${fmtNum(Math.max(1, Math.round(perDay)))} بررسی در روز`;
+}
+
+function checkEffect(p) {
+  const own = p.mirrors.reduce((n, m) => n + (m.own || 0), 0), earlier = p.mirrors.reduce((n, m) => n + (m.earlier || 0), 0);
+  const reached = p.mirrors.filter(m => m.files).length;
+  return { own, earlier, text: p.files ? `${fmtNum(p.files)} فایل در ${fmtNum(reached)} میرور` : own || earlier ? 'روی هیچ فایلی اثر ندارد' : 'هنوز چنین فایلی ذخیره نشده' };
+}
+
+async function pageChecks(ctx) {
+  ctx.title('بازبینی');
+  const ro = !!state.me.node;
+  const body = h('div', { class: 'cascade' });
+  const add = () => edit(null);
+  replace(ctx.el,
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'بازبینی'),
+      h('p', null, 'هر فایل ذخیره‌شده هر چند وقت یک بار با مبدأ مقایسه می‌شود. اینجا زمان فایل‌های مشخصی را در همهٔ میرورها یک‌جا تعیین کنید')),
+    h('span', { class: 'spacer' }), !ro && btn('قانون جدید', { icon: 'plus', kind: 'primary', onclick: add })),
+    body);
+
+  let cur = { rules: [], revision: '' }, effects = {};
+  const save = async (rules) => {
+    cur = await api('PUT', '/check-rules', { rules, revision: cur.revision });
+    render();
+    measure();
+  };
+  // change saves a small edit made in the list itself.
+  const change = async (rules, done) => {
+    try { await save(rules); if (done) toast(done); } catch (e) {
+      toast(checkError(e), { error: true });
+      load().catch(showError);
+    }
+  };
+  const edit = async (r) => {
+    if (await checkDialog(r, cur.rules, save, load)) toast(r ? 'قانون ذخیره شد' : 'قانون اضافه شد', { detail: 'زمان بازبینی فایل‌های موجود هم به‌روز می‌شود' });
+  };
+
+  const row = (r, i) => {
+    const p = effects[r.id];
+    const e = p && checkEffect(p);
+    const title = r.name || r.match.slice(0, 2).join('، ');
+    const move = (to) => { const l = [...cur.rules]; l.splice(i, 1); l.splice(to, 0, r); change(l); };
+    const on = h('input', { type: 'checkbox', checked: r.enabled, disabled: ro, 'aria-label': 'فعال بودن ' + title,
+      onchange: () => change(cur.rules.map(x => x === r ? { ...r, enabled: on.checked } : x), on.checked ? 'قانون فعال شد' : 'قانون غیرفعال شد') });
+    return h('li', { class: ['crule', !r.enabled && 'off'] },
+      h('label', { class: 'check' }, on),
+      h('div', { class: 'cr-every' }, everyText(r.every)),
+      h('div', { class: 'cr-what' }, r.name && h('b', null, r.name), h('div', { class: 'chips' }, patChips(r.match))),
+      h('div', { class: 'cr-where' },
+        h('div', null, checkScope(r), r.override && h('span', { class: 'badge accent', title: 'بر قانون‌های خود میرورها هم مقدم است' }, 'مقدم')),
+        h('small', null, !r.enabled ? 'غیرفعال' : !e ? '…' : [e.text, p.checks_per_day > 0 && ` · ${checkRate(p.checks_per_day)}`]),
+        r.enabled && e && e.own > 0 && h('small', { class: 'warn-text' }, `${fmtNum(e.own)} فایل تابع قانون خود میرور است`),
+        r.enabled && e && e.earlier > 0 && h('small', { class: 'warn-text' }, `${fmtNum(e.earlier)} فایل را قانون بالاتر تعیین می‌کند`)),
+      !ro && h('div', { class: 'cr-acts' },
+        cur.rules.length > 1 && [btn('', { icon: 'up', size: 'sm', kind: 'ghost', title: 'یک ردیف بالاتر', disabled: i === 0, onclick: () => move(i - 1) }),
+          h('span', { class: 'flip' }, btn('', { icon: 'up', size: 'sm', kind: 'ghost', title: 'یک ردیف پایین‌تر', disabled: i === cur.rules.length - 1, onclick: () => move(i + 1) }))],
+        btn('', { icon: 'edit', size: 'sm', kind: 'ghost', title: 'ویرایش ' + title, onclick: () => edit(r) }),
+        btn('', { icon: 'trash', size: 'sm', kind: 'ghost', title: 'حذف ' + title, onclick: async () => {
+          if (await confirmDialog({ title: 'حذف قانون', danger: true, ok: 'حذف شود', body: `«${title}» حذف می‌شود و این فایل‌ها دوباره طبق تنظیم میرور خودشان بازبینی می‌شوند.` })) change(cur.rules.filter(x => x !== r), 'قانون حذف شد');
+        } })));
+  };
+
+  // The last step: what is left follows the mirrors.
+  const rest = () => {
+    const by = new Map();
+    for (const m of state.mirrors) by.set(m.revalidate_after, [...(by.get(m.revalidate_after) || []), m.id]);
+    return h('li', { class: 'crule rest' }, h('span', { class: 'cr-dot', 'aria-hidden': 'true' }),
+      h('div', { class: 'cr-rest' }, h('b', null, cur.rules.length ? 'بقیهٔ فایل‌ها' : 'همهٔ فایل‌ها'), h('small', null, 'طبق تنظیم و قانون‌های خود هر میرور')),
+      h('div', { class: 'cr-defaults' }, [...by].sort((a, b) => b[1].length - a[1].length).map(([d, ids]) =>
+        h('span', { title: ids.join('  ') }, h('b', null, everyText(d)), ids.length === 1 ? h('a', { class: 'ltr mono', href: '#/mirrors/' + encodeURIComponent(ids[0]) }, ids[0]) : `${fmtNum(ids.length)} میرور`))));
+  };
+
+  const render = () => {
+    replace(body,
+      !cur.rules.length && h('div', { class: 'card cr-empty' }, icon('clock'),
+        h('div', null, h('b', null, 'هنوز قانونی برای همهٔ میرورها ندارید'),
+          h('p', null, 'مثلاً می‌توانید بگویید ', h('span', { class: 'chip' }, 'repomd.xml'), ' در همهٔ میرورها هر 1 ساعت بازبینی شود و بقیهٔ فایل‌ها سر جای خود بمانند'))),
+      h('ol', { class: 'card crules' }, cur.rules.map(row), rest()),
+      cur.rules.length > 0 && h('p', { class: 'faint small' }, 'فهرست از بالا خوانده می‌شود و اولین قانون منطبق اعمال می‌شود. اگر خود میرور برای همان فایل قانون داشته باشد، قانون میرور اعمال می‌شود، مگر اینجا «مقدم» شده باشد.'));
+  };
+  let seq = 0;
+  const measure = async () => {
+    const my = ++seq;
+    if (!cur.rules.length) return;
+    const r = await POST('/check-rules/preview', { rules: cur.rules }).catch(() => null);
+    if (!r || !ctx.alive || my !== seq) return;
+    effects = Object.fromEntries(r.rules.map(x => [x.id, x]));
+    render();
+  };
+  const load = async () => {
+    [cur] = await Promise.all([GET('/check-rules'), loadMirrors()]);
+    if (!ctx.alive) return;
+    render();
+    measure();
+  };
+  await load();
+}
+
+// checkDialog edits one rule and shows what it does before it is saved.
+function checkDialog(r, all, save, reload) {
+  const isNew = !r;
+  r = r || { id: '', name: '', match: [], every: '1h', enabled: true };
+  const f = {
+    match: h('textarea', { class: 'input ltr', rows: 4, spellcheck: 'false', placeholder: 'repomd.xml' }),
+    every: h('input', { class: 'input ltr', value: r.every, spellcheck: 'false', placeholder: '1h', 'aria-label': 'زمان دلخواه' }),
+    name: h('input', { class: 'input', value: r.name || '', maxlength: 80, placeholder: 'اختیاری؛ مثلاً نمایهٔ مخزن‌ها' }),
+    override: h('input', { type: 'checkbox', checked: !!r.override }),
+  };
+  f.match.value = r.match.join('\n');
+  // 24h and 1d are the same choice.
+  const norm = (d) => { const m = /^(\d+)d$/.exec(d.trim()); return m ? m[1] * 24 + 'h' : d.trim() || '0'; };
+  const times = segmented(CHECK_TIMES, '', (v) => { f.every.value = v; changed(); }, 'زمان بازبینی');
+  const markTime = () => { const t = CHECK_TIMES.find(([v]) => norm(v) === norm(f.every.value)); times.set(t ? t[0] : ''); };
+
+  let scope = (r.mirrors || []).length ? 'only' : (r.except || []).length ? 'except' : 'all';
+  const picked = new Set([...(r.mirrors || []), ...(r.except || [])]);
+  const known = state.mirrors.map(m => m.id);
+  const picks = h('div', { class: 'picks', role: 'group', 'aria-label': 'میرورها' }, [...known, ...[...picked].filter(id => !known.includes(id))].map(id => {
+    const cb = h('input', { type: 'checkbox', checked: picked.has(id), onchange: () => { if (cb.checked) picked.add(id); else picked.delete(id); changed(); } });
+    return h('label', null, cb, h('span', { class: 'ltr mono' }, id), !known.includes(id) && h('small', null, 'حذف‌شده'));
+  }));
+  const scopeSeg = segmented([['all', 'همهٔ میرورها'], ['only', 'فقط این‌ها'], ['except', 'همه به‌جز']], scope, (v) => { scope = v; showPicks(); changed(); }, 'میرورها');
+  const showPicks = () => picks.classList.toggle('hidden', scope === 'all');
+  showPicks();
+
+  const collect = () => {
+    const out = { id: r.id, name: f.name.value.trim(), match: f.match.value.split('\n').map(s => s.trim()).filter(Boolean),
+      every: f.every.value.trim() || '0', enabled: r.enabled, override: f.override.checked };
+    if (scope !== 'all' && picked.size) out[scope === 'only' ? 'mirrors' : 'except'] = [...picked];
+    return out;
+  };
+  // An empty choice would mean every mirror to the server.
+  const missing = () => !f.match.value.trim() ? 'دست‌کم نام یک فایل را بنویسید' : scope === 'only' && !picked.size ? 'دست‌کم یک میرور را انتخاب کنید' : '';
+  const list = (rule) => isNew ? [...all, rule] : all.map(x => x.id === r.id ? rule : x);
+  const at = isNew ? all.length : all.findIndex(x => x.id === r.id);
+
+  const effect = h('div', { class: 'cr-effect', 'aria-live': 'polite' });
+  const showEffect = (p, rule) => {
+    const e = checkEffect(p);
+    const perHour = p.checks_per_day / 24;
+    replace(effect,
+      h('div', { class: 'cr-sum' }, h('b', null, e.text), p.checks_per_day > 0 && h('span', null, checkRate(p.checks_per_day))),
+      !p.files && !e.own && !e.earlier && h('p', null, 'قانون برای فایل‌هایی که از این به بعد ذخیره می‌شوند اعمال می‌شود. اگر انتظار دیگری دارید، نام فایل را بررسی کنید.'),
+      perHour > 5000 && h('p', { class: 'warn-text' }, 'این قانون فایل‌های زیادی را در بر می‌گیرد و مدام از مبدأ سؤال می‌پرسد؛ الگو را محدودتر یا زمان را بیشتر کنید.'),
+      e.own > 0 && h('p', { class: 'warn-text' }, `${fmtNum(e.own)} فایل در ${p.mirrors.filter(m => m.own).map(m => ltr(m.id)).join('، ')} تابع قانون خود میرور است`
+        + (rule.override ? ' و اصلاً ذخیره نمی‌شود.' : '. برای تغییر آن‌ها هم، گزینهٔ «مقدم» را روشن کنید.')),
+      e.earlier > 0 && h('p', { class: 'warn-text' }, `زمان ${fmtNum(e.earlier)} فایل را قانون بالاتر در فهرست تعیین می‌کند.`),
+      p.samples.length > 0 && h('ul', null, p.samples.map(s => h('li', { class: 'ltr mono' }, h('b', null, s.mirror), ' ', s.path))));
+  };
+  // One question at a time; what was typed meanwhile is asked afterwards.
+  let asking = false, again = false, open = true;
+  const ask = async () => {
+    if (asking) { again = true; return; }
+    const why = missing();
+    if (why) { replace(effect, h('p', null, why)); return; }
+    asking = true;
+    const rule = { ...collect(), enabled: true };
+    try {
+      const res = await POST('/check-rules/preview', { rules: list(rule) });
+      if (!again) showEffect(res.rules[at], rule);
+    } catch (e) { if (!again) replace(effect, h('p', { class: 'warn-text' }, checkError(e))); }
+    asking = false;
+    if (again && open) { again = false; ask(); }
+  };
+  const later = debounce(() => { if (open) ask(); }, 350);
+  const msg = h('div', { class: 'hidden', role: 'alert' });
+  const changed = () => { markTime(); msg.className = 'hidden'; later(); };
+  for (const el of [f.match, f.every]) el.addEventListener('input', changed);
+  f.override.addEventListener('change', changed);
+  markTime();
+  ask();
+  requestAnimationFrame(() => f.match.focus());
+
+  const presets = isNew && h('div', { class: 'cr-presets' }, h('span', null, 'نمونه‌های آماده:'), CHECK_PRESETS.map(([label, name, pats]) =>
+    btn(label, { size: 'sm', onclick: () => { f.match.value = pats.join('\n'); f.name.value = name; changed(); } })));
+
+  return dialog({ title: isNew ? 'قانون بازبینی جدید' : 'ویرایش قانون بازبینی', wide: true, body: h('div', { class: 'cr-form' },
+    h('div', { class: 'cr-fields' },
+      h('div', null, field('کدام فایل‌ها', f.match, null), presets,
+        h('details', null, h('summary', null, 'هر خط یک نام یا الگو؛ راهنما'), h('dl', { class: 'cr-help' },
+          [['repomd.xml', 'این نام، در هر پوشه‌ای'], ['*.db', 'هر نامی که این‌طور تمام شود'], ['repodata/*.xml', 'داخل پوشه‌ای به این نام، هر جا که باشد'],
+            ['repodata/', 'همه‌چیز زیر پوشه‌ای به این نام'], ['/9/BaseOS/', 'همه‌چیز زیر این مسیر، از ریشهٔ میرور']].map(([p, t]) => [h('dt', null, h('span', { class: 'chip' }, p)), h('dd', null, t)])))),
+      h('div', { class: 'field' }, h('span', null, 'هر چند وقت یک بار'), h('div', { class: 'cr-time' }, times, f.every),
+        h('span', { class: 'hint' }, 'یا زمان دلخواه: 30m، 2h، 3d (دست‌کم 1m)')),
+      h('div', { class: 'field' }, h('span', null, 'در کدام میرورها'), h('div', null, scopeSeg), picks,
+        h('span', { class: 'hint' }, '«همهٔ میرورها» میرورهایی را که بعداً می‌سازید هم در بر می‌گیرد')),
+      h('div', null, h('label', { class: 'check' }, f.override, 'بر قانون‌های خود میرورها هم مقدم باشد')),
+      field('عنوان', f.name)),
+    h('div', { class: 'cr-side' }, h('h4', null, 'اثر روی فایل‌های موجود'), effect), msg),
+  actions: (close) => {
+    const done = (v) => { open = false; close(v); };
+    const saveBtn = btn(isNew ? 'اضافه شود' : 'ذخیره', { kind: 'primary', icon: 'check', onclick: () => busy(saveBtn, async () => {
+      const why = missing();
+      if (why) { msg.className = 'alert bad'; msg.textContent = why; return; }
+      try { await save(list(collect())); done(true); } catch (e) {
+        if (e.status === 409 && !(e.body && e.body.code)) { reload().catch(showError); done(false); toast(checkError(e), { error: true }); return; }
+        msg.className = 'alert bad'; msg.textContent = checkError(e);
+      }
+    }) });
+    return [saveBtn, btn('انصراف', { onclick: () => done(false) })];
+  } });
+}
+
+// sharedChecks lists the rules for all mirrors that also reach this one.
+function sharedChecks(id, box) {
+  GET('/check-rules').then(({ rules }) => {
+    const on = rules.filter(r => r.enabled && ((r.mirrors || []).length ? r.mirrors.includes(id) : !(r.except || []).includes(id)));
+    if (on.length) replace(box, h('div', { class: 'cr-shared' }, h('div', null, 'از ', h('a', { href: '#/checks' }, 'قانون‌های همهٔ میرورها'), ' هم این‌ها اینجا اعمال می‌شود:'),
+      on.map(r => h('div', null, h('b', null, everyText(r.every)), patChips(r.match), r.override && h('span', { class: 'badge accent' }, 'مقدم')))));
+  }).catch(() => {});
 }
 
 // ================================================================ nginx configuration of a mirror

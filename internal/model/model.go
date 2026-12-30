@@ -52,6 +52,8 @@ type Mirror struct {
 	// MaxBandwidth limits background downloads in bytes/s (0 = unlimited).
 	MaxBandwidth int64  `json:"max_bandwidth"`
 	Rules        []Rule `json:"rules"`
+	// CheckRules are the server's rules for all mirrors, filled in by the store.
+	CheckRules []CheckRule `json:"-"`
 	// OriginAuth, when set, makes this mirror authenticate to its origin with a
 	// token in the request path (opt-in; nil for an ordinary mirror).
 	OriginAuth *OriginAuth `json:"origin_auth,omitempty"`
@@ -175,17 +177,23 @@ type Policy struct {
 	Revalidate time.Duration // 0 = never
 }
 
-func (m *Mirror) Policy(p string) Policy {
+// Policy is what applies to a file, from the mirror's own settings and the
+// server's check rules.
+func (m *Mirror) Policy(p string) Policy { return m.Decide(m.CheckRules, p).Policy }
+
+// ownPolicy is the policy of the mirror's own settings, and whether one of its
+// rules decided it.
+func (m *Mirror) ownPolicy(p string) (Policy, bool) {
 	for _, r := range m.Rules {
 		if r.Matches(p) {
 			pol := Policy{NoStore: r.NoStore, Revalidate: m.RevalidateAfter.D()}
 			if r.Revalidate != nil {
 				pol.Revalidate = r.Revalidate.D()
 			}
-			return pol
+			return pol, true
 		}
 	}
-	return Policy{Revalidate: m.RevalidateAfter.D()}
+	return Policy{Revalidate: m.RevalidateAfter.D()}, false
 }
 
 // PrimaryDomain is the first domain: nginx reports it as $server_name.
@@ -273,8 +281,7 @@ func (m *Mirror) Normalize() error {
 	for i := range m.Rules {
 		r := &m.Rules[i]
 		r.Match = strings.TrimSpace(r.Match)
-		if _, err := path.Match(r.Match, ""); err != nil || r.Match == "" || len(r.Match) > 512 ||
-			strings.ContainsAny(r.Match, "\x00\n\r") {
+		if !validPattern(r.Match) {
 			errs = append(errs, fmt.Errorf("rule %d: invalid pattern %q", i+1, r.Match))
 		}
 		if r.NoStore && r.Revalidate != nil {
