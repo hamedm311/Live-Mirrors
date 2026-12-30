@@ -206,6 +206,10 @@ var migrations = [][]string{
 			last_seen_at INTEGER NOT NULL DEFAULT 0
 		)`,
 	},
+	{ // 9: files gone on the origin are deleted now; ask again for those kept so far
+		`UPDATE files SET next_check_at = CAST(strftime('%s', 'now') AS INTEGER)
+			WHERE next_check_at > 0 AND check_error LIKE 'HTTP 4% on origin; local copy kept'`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

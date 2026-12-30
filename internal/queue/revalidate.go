@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -96,6 +97,9 @@ func (m *Manager) checkFile(ctx context.Context, f store.FileRecord) {
 		return
 	}
 	res, err := m.f.Check(ctx, url, k)
+	if err == nil && res.Gone && url != mir.FetchURL(f.Path) && mir.OriginAuth.Auto() {
+		res, err = m.confirmGone(ctx, mir, f.Path, k, res)
+	}
 	if ctx.Err() != nil {
 		return
 	}
@@ -117,11 +121,24 @@ func (m *Manager) checkFile(ctx context.Context, f store.FileRecord) {
 		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, next, err.Error())
 		log.Warn("revalidation failed", "err", err)
 	case res.Gone:
-		// Keep serving the local copy: an origin dropping old releases must
-		// not break the mirror. The admin can delete it explicitly.
-		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, next,
-			fmt.Sprintf("HTTP %d on origin; local copy kept", res.HTTPStatus))
-		log.Info("file gone on origin, local copy kept", "status", res.HTTPStatus)
+		// The mirror follows its origin: what was deleted there goes here too.
+		soon := now.Add(5 * time.Minute)
+		if m.isActive(f.MirrorID, f.Path) {
+			_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, soon, "")
+			return
+		}
+		size, err := m.removeFile(ctx, f.MirrorID, f.Path)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			m.counters.CheckErrors.Add(1)
+			mc.CheckErrors.Add(1)
+			_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, soon,
+				fmt.Sprintf("HTTP %d on origin; deleting the local copy failed: %v", res.HTTPStatus, err))
+			log.Error("file gone on origin, local copy not deleted", "status", res.HTTPStatus, "err", err)
+			return
+		}
+		m.counters.CheckGone.Add(1)
+		mc.CheckGone.Add(1)
+		log.Info("file gone on origin, local copy deleted", "status", res.HTTPStatus, "bytes", size)
 	case res.Changed:
 		m.counters.CheckChanged.Add(1)
 		mc.CheckChanged.Add(1)
@@ -132,6 +149,24 @@ func (m *Manager) checkFile(ctx context.Context, f store.FileRecord) {
 	default:
 		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, next, "")
 	}
+}
+
+// confirmGone double-checks a 404 that came for a URL with a token in it. In
+// automatic mode the token is also inserted when it could not be found out
+// whether the product needs one, and a public product answers 404 to that.
+// The answer without a token tells the two apart.
+func (m *Manager) confirmGone(ctx context.Context, mir model.Mirror, p string, k fetcher.Known, gone *fetcher.CheckResult) (*fetcher.CheckResult, error) {
+	res, err := m.f.Check(ctx, mir.FetchURL(p), k)
+	if err == nil {
+		return res, nil // gone there as well, or a public file after all
+	}
+	var fe *fetcher.Error
+	if errors.As(err, &fe) {
+		if token, known := needsToken(fe.HTTPStatus); known && token {
+			return gone, nil
+		}
+	}
+	return nil, fmt.Errorf("404 with a token, not confirmed without one: %w", err)
 }
 
 // ScheduleCheck makes files due for revalidation right away.

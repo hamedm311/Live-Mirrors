@@ -107,3 +107,54 @@ func BenchmarkListDirRoot(b *testing.B) {
 		}
 	}
 }
+
+// After the update, files that were kept although gone on the origin are asked
+// for again right away; all others keep their schedule.
+func TestKeptGoneFilesAreDue(t *testing.T) {
+	ctx := context.Background()
+	db := filepath.Join(t.TempDir(), "db.sqlite")
+	s, err := Open(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateMirror(ctx, &model.Mirror{ID: "a", Domains: []string{"a.example.com"},
+		Origin: "https://o.example.com", Root: "/tmp/a", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	ttl := func(string) time.Duration { return time.Hour }
+	if _, err := s.ReconcileFiles(ctx, "a", map[string]DiskFile{"/gone": {}, "/gone410": {}, "/off": {}, "/err": {}, "/ok": {}}, ttl); err != nil {
+		t.Fatal(err)
+	}
+	now, later := time.Now(), time.Now().Add(20*time.Hour)
+	for p, r := range map[string]struct {
+		next time.Time
+		msg  string
+	}{
+		"/gone": {later, "HTTP 404 on origin; local copy kept"}, "/gone410": {later, "HTTP 410 on origin; local copy kept"},
+		"/off": {time.Time{}, "HTTP 404 on origin; local copy kept"}, "/err": {later, "HTTP 503: origin error"}, "/ok": {later, ""},
+	} {
+		if err := s.RecordCheck(ctx, "a", p, now, r.next, r.msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`DELETE FROM schema_migrations WHERE version = 9`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	due, err := s.DueChecks(ctx, time.Now().Add(time.Second), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range due {
+		got = append(got, f.Path)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"/gone", "/gone410"}) {
+		t.Fatalf("due: %v", got)
+	}
+}

@@ -138,6 +138,7 @@ type Counters struct {
 	Checks        atomic.Int64
 	CheckChanged  atomic.Int64
 	CheckErrors   atomic.Int64
+	CheckGone     atomic.Int64 // deleted here because the origin no longer has them
 	Evicted       atomic.Int64
 	EvictedBytes  atomic.Int64
 }
@@ -150,7 +151,7 @@ func (c *Counters) Snapshot() map[string]int64 {
 		"misses": c.Misses.Load(), "miss_bytes": c.MissBytes.Load(),
 		"enqueued": c.Enqueued.Load(), "completed": c.Completed.Load(), "failed": c.Failed.Load(),
 		"retried": c.Retried.Load(), "cancelled": c.Cancelled.Load(), "bytes_fetched": c.BytesFetched.Load(),
-		"checks": c.Checks.Load(), "check_changed": c.CheckChanged.Load(), "check_errors": c.CheckErrors.Load(),
+		"checks": c.Checks.Load(), "check_changed": c.CheckChanged.Load(), "check_errors": c.CheckErrors.Load(), "check_gone": c.CheckGone.Load(),
 		"evicted": c.Evicted.Load(), "evicted_bytes": c.EvictedBytes.Load(),
 	}
 }

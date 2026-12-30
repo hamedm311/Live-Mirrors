@@ -338,3 +338,49 @@ func TestRevalidateUsesToken(t *testing.T) {
 		t.Fatalf("check error: %q", f.CheckError)
 	}
 }
+
+// In automatic mode a 404 for a URL with a token counts only when the origin
+// says the same, or asks for a token, without one: a public product whose
+// probe failed is asked with a token by mistake and answers 404 to that.
+func TestGoneNeedsConfirmationWithToken(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		plain int // GET without a token
+		gone  bool
+	}{
+		{"guarded product", 401, true}, {"gone either way", 404, true},
+		{"public file", 200, false}, {"origin in trouble", 503, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := setupWith(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.Contains(r.URL.Path, oaToken):
+					w.WriteHeader(404)
+				case r.Method == http.MethodHead:
+					w.WriteHeader(503) // the probe says nothing
+				default:
+					w.WriteHeader(tc.plain)
+				}
+			}, nil, func(m *model.Mirror) {
+				m.OriginAuth = &model.OriginAuth{Command: []string{"/x/helper"}}
+				m.RevalidateAfter = model.Duration(time.Hour)
+			})
+			e.q.SetTokenProvider(fakeTokens{tok: oaToken})
+			p := "/alt-common/rpm/el/10/x.rpm"
+			file := filepath.Join(e.root, p)
+			os.MkdirAll(filepath.Dir(file), 0o755)
+			os.WriteFile(file, nil, 0o644)
+			if _, err := e.q.Reconcile(t.Context(), "da"); err != nil {
+				t.Fatal(err)
+			}
+			f, err := e.st.GetFile(t.Context(), "da", p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.q.checkFile(t.Context(), f)
+			if _, err := os.Stat(file); os.IsNotExist(err) != tc.gone {
+				t.Fatalf("stat: %v, want gone=%v", err, tc.gone)
+			}
+		})
+	}
+}

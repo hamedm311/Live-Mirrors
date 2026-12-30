@@ -234,9 +234,10 @@ func Gather(ctx context.Context, src Source) ([]byte, error) {
 	w.family("livemirror_revalidations_total", "counter", "Origin revalidation checks by result.",
 		per(func(m model.Mirror) []sample {
 			mc := c(m.ID)
-			unchanged := mc.Checks.Load() - mc.CheckChanged.Load() - mc.CheckErrors.Load()
+			unchanged := mc.Checks.Load() - mc.CheckChanged.Load() - mc.CheckErrors.Load() - mc.CheckGone.Load()
 			return []sample{{lbl("mirror", m.ID, "result", "unchanged"), float64(max(unchanged, 0))},
 				{lbl("mirror", m.ID, "result", "changed"), float64(mc.CheckChanged.Load())},
+				{lbl("mirror", m.ID, "result", "gone"), float64(mc.CheckGone.Load())},
 				{lbl("mirror", m.ID, "result", "error"), float64(mc.CheckErrors.Load())}}
 		})...)
 	w.family("livemirror_evictions_total", "counter", "Files removed to respect quota or free-space limits.",

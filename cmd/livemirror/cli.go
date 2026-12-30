@@ -469,7 +469,7 @@ func cmdStats(g globals, c *client.Client) error {
 		s["hits"], humanBytes(s["hit_bytes"]), s["misses"], humanBytes(s["miss_bytes"]), ratio)
 	fmt.Printf("downloads: %d queued, %d completed (%s), %d failed, %d retries, %d cancelled\n",
 		s["enqueued"], s["completed"], humanBytes(s["bytes_fetched"]), s["failed"], s["retried"], s["cancelled"])
-	fmt.Printf("checks:    %d revalidations, %d changed on origin, %d errors\n", s["checks"], s["check_changed"], s["check_errors"])
+	fmt.Printf("checks:    %d revalidations, %d changed on origin, %d gone there and deleted, %d errors\n", s["checks"], s["check_changed"], s["check_gone"], s["check_errors"])
 	fmt.Printf("evictions: %d files (%s)\n\n", s["evicted"], humanBytes(s["evicted_bytes"]))
 	w := table()
 	fmt.Fprintln(w, "MIRROR\tFILES\tSIZE\tQUEUED\tRUNNING\tDONE\tFAILED\tMISSES")

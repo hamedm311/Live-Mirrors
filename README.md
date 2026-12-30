@@ -47,7 +47,7 @@
   - برای هر فایل `next_check_at` نگه داشته می‌شود. مقدار پیش‌فرض بازبینی ۲۴ ساعت است و برای هر میرور یا هر قانون قابل تغییر است.
   - چک با یک GET شرطی (`If-None-Match` و `If-Modified-Since`) همراه با `Range: bytes=0-0` انجام می‌شود. اگر فایل تغییر نکرده باشد، سورس فقط 304 برمی‌گرداند و بدنه‌ای منتقل نمی‌شود.
   - اگر فایل تغییر کرده باشد، یک job از نوع `refresh` ساخته می‌شود. تا وقتی فایل جدید کامل نشده، فایل قبلی سرو می‌شود و بعد به‌صورت اتمیک جایگزین می‌شود.
-  - اگر فایل از سورس حذف شده باشد (404)، **نسخه‌ی محلی نگه داشته می‌شود** و فقط در ستون NOTE ثبت می‌شود.
+  - اگر فایل از سورس حذف شده باشد (404 یا 410)، **نسخه‌ی محلی هم حذف می‌شود** و در لاگ ثبت می‌شود. خطاهای دیگر مثل 403، 5xx یا قطعی شبکه چیزی را حذف نمی‌کنند.
 - **قوانین (rules):** اولین قانونی که منطبق شود اعمال می‌شود.
   - `PATTERN:nostore`: فایل همیشه پراکسی می‌شود و هرگز ذخیره نمی‌شود.
   - `PATTERN:6h`: بازه‌ی بازبینی اختصاصی برای فایل‌های منطبق.
@@ -138,7 +138,7 @@
 |---|---|
 | `livemirror_requests_total{cache}` و `livemirror_response_bytes_total{cache}` | درخواست‌ها و حجم تحویل‌شده، به تفکیک HIT و MISS |
 | `livemirror_downloads_total{result}` و `livemirror_download_bytes_total` | دانلودها از مبدأ: کامل، ناموفق، تکرار یا لغو |
-| `livemirror_revalidations_total{result}` | بازبینی‌ها: بدون تغییر، تغییرکرده یا خطا |
+| `livemirror_revalidations_total{result}` | بازبینی‌ها: بدون تغییر، تغییرکرده، حذف‌شده از مبدأ (`gone`) یا خطا |
 | `livemirror_jobs{status}`، `livemirror_active_downloads` و `livemirror_download_speed_bytes` | وضعیت صف |
 | `livemirror_files`، `livemirror_files_bytes`، `livemirror_disk_quota_bytes` و `livemirror_filesystem_{free,size}_bytes` | فضای ذخیره‌سازی |
 | `livemirror_evictions_total` و `livemirror_evicted_bytes_total` | حذف خودکار فایل‌ها (LRU) |

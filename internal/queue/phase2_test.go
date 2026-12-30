@@ -3,6 +3,7 @@ package queue
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -252,19 +253,57 @@ func TestReconcileAndDelete(t *testing.T) {
 	}
 }
 
-func TestCheckFileGoneKeepsCopy(t *testing.T) {
-	v := &versioned{}
-	e := setupWith(t, v.handler, nil, func(m *model.Mirror) { m.RevalidateAfter = model.Duration(time.Hour) })
-	os.WriteFile(filepath.Join(e.root, "missing"), []byte("x"), 0o644)
-	e.q.Reconcile(bg, "da")
-	f, _ := e.st.GetFile(bg, "da", "/missing")
-	e.q.checkFile(bg, f)
-	f, _ = e.st.GetFile(bg, "da", "/missing")
-	if !strings.Contains(f.CheckError, "404") {
-		t.Errorf("check error %q", f.CheckError)
+func TestCheckFileGoneDeletesCopy(t *testing.T) {
+	status := http.StatusNotFound
+	e := setupWith(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }, nil,
+		func(m *model.Mirror) { m.RevalidateAfter = model.Duration(time.Hour) })
+	file := filepath.Join(e.root, "old/pkg/a.rpm")
+	for _, tc := range []struct {
+		status int
+		gone   bool
+	}{{404, true}, {410, true}, {401, false}, {403, false}, {429, false}, {500, false}, {503, false}} {
+		status = tc.status
+		os.MkdirAll(filepath.Dir(file), 0o755)
+		os.WriteFile(file, []byte("x"), 0o644)
+		e.q.Reconcile(bg, "da")
+		f, err := e.st.GetFile(bg, "da", "/old/pkg/a.rpm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := e.q.counters.CheckGone.Load()
+		e.q.checkFile(bg, f)
+		_, statErr := os.Stat(file)
+		_, recErr := e.st.GetFile(bg, "da", "/old/pkg/a.rpm")
+		if os.IsNotExist(statErr) != tc.gone || errors.Is(recErr, store.ErrNotFound) != tc.gone {
+			t.Errorf("HTTP %d: file %v, record %v, want gone=%v", tc.status, statErr, recErr, tc.gone)
+		}
+		if n := e.q.counters.CheckGone.Load() - before; (n == 1) != tc.gone {
+			t.Errorf("HTTP %d: counted %d", tc.status, n)
+		}
+		if _, err := os.Stat(filepath.Join(e.root, "old")); tc.gone && !os.IsNotExist(err) {
+			t.Errorf("HTTP %d: empty folders should be pruned", tc.status)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(e.root, "missing")); err != nil {
-		t.Error("local copy must be kept")
+}
+
+// A copy that can not be deleted stays listed, with the reason, and is tried again.
+func TestCheckFileGoneDeleteFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores folder permissions")
+	}
+	v := &versioned{}
+	e := setupWith(t, v.handler, nil, func(m *model.Mirror) { m.RevalidateAfter = model.Duration(24 * time.Hour) })
+	dir := filepath.Join(e.root, "d")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "missing"), []byte("x"), 0o644)
+	e.q.Reconcile(bg, "da")
+	os.Chmod(dir, 0o555)
+	defer os.Chmod(dir, 0o755)
+	f, _ := e.st.GetFile(bg, "da", "/d/missing")
+	e.q.checkFile(bg, f)
+	f, err := e.st.GetFile(bg, "da", "/d/missing")
+	if err != nil || !strings.Contains(f.CheckError, "failed") || f.NextCheckAt == nil || time.Until(*f.NextCheckAt) > 10*time.Minute {
+		t.Fatalf("%+v %v", f, err)
 	}
 }
 
