@@ -72,6 +72,7 @@ const ICONS = {
   sun: 'M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4',
   auto: 'M12 3a9 9 0 1 0 0 18zM12 3a9 9 0 0 1 0 18',
   menu: 'M3 6h18M3 12h18M3 18h18',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
   check: 'M20 6 9 17l-5-5',
   zap: 'M13 2 3 14h9l-1 8 10-12h-9z',
   disk: 'M22 12H2M5.5 5h13l3.5 7v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6zM6 16h.01M10 16h.01',
@@ -1099,19 +1100,17 @@ function trafficChart(days) {
   return wrap;
 }
 
-// spark is the small trend of a mirror tile: bytes per day, the part served
-// from disk in front of the total.
-function spark(days) {
-  const values = days.map(d => d.a + d.b);
-  const W = 300, H = 64, max = Math.max(...values);
-  if (!(max > 0)) return svg('svg', { class: 'mspark', viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' },
-    svg('path', { class: 'line', d: `M0,${H - 2}H${W}`, 'stroke-opacity': 0.35 }));
-  const id = 'spark' + (++chartSeq);
-  const path = (vals) => smoothPath(vals.map((v, i) => [W * i / (vals.length - 1), H - 2 - (v / max) * (H - 8)]));
-  const layer = (vals, k) => { const line = path(vals); return [svg('path', { d: `${line}V${H}H0Z`, fill: `url(#${id}${k})` }), svg('path', { class: ['line', 's' + k], d: line })]; };
-  return svg('svg', { class: 'mspark', viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' },
-    svg('defs', null, fadeGradient(id + '1', 'g1', 0, H, 0.4, 0.05), fadeGradient(id + '2', 'g2', 0, H, 0.3, 0)),
-    layer(values, 2), layer(days.map(d => d.a), 1));
+// dayBars is the small trend of one mirror in the list: a bar per day, the part
+// served from disk below, what came from the origin on top of it.
+function dayBars(days) {
+  const H = 28, W = 5, GAP = 2, max = Math.max(...days.map(d => d.a + d.b));
+  const px = (v) => v > 0 ? Math.max(1, v / max * H) : 0;
+  return svg('svg', { class: 'mbars', width: days.length * (W + GAP) - GAP, height: H, 'aria-hidden': 'true' }, days.map((d, i) => {
+    const x = i * (W + GAP), a = px(d.a), b = Math.min(px(d.b), H - a);
+    return [!a && !b && svg('rect', { class: 'z', x, y: H - 1, width: W, height: 1 }),
+      a > 0 && svg('rect', { class: 'a', x, y: H - a, width: W, height: a }),
+      b > 0 && svg('rect', { class: 'b', x, y: H - a - b, width: W, height: b })];
+  }));
 }
 
 function niceBytesScale(maxVal) {
@@ -1632,62 +1631,149 @@ function kpi(label, value, foot) {
 
 // ================================================================ mirrors
 
+// The columns of the list: key, label, class, first sort direction, value.
+const MIRROR_COLS = [
+  ['name', 'میرور', 'mr-name', 'asc', (r) => r.m.id],
+  ['origin', 'مبدأ', 'mr-origin', 'asc', (r) => r.m.origin.replace(/^https?:\/\//, '')],
+  ['traffic', 'ترافیک 14 روز', 'mr-traffic', 'desc', (r) => r.all],
+  ['hit', 'از دیسک', 'mr-hit', 'desc', (r) => r.all ? r.hit / r.all : -1],
+  ['stored', 'ذخیره‌شده', 'mr-stored', 'desc', (r) => r.st.files_bytes],
+  ['queue', 'صف دانلود', 'mr-queue', 'desc', (r) => r.failed * 1e6 + r.waiting],
+];
+
 async function pageMirrors(ctx) {
   ctx.title('میرورها');
-  const tiles = h('div', { class: 'tiles' });
   const note = h('p');
-  const search = h('input', { class: 'input ltr hidden', type: 'search', placeholder: 'شناسه، دامنه یا مبدأ', 'aria-label': 'جستجوی میرور', oninput: () => render() });
   const applyBtn = btn('اعمال دوبارهٔ nginx', { icon: 'zap', title: 'ساخت و بارگذاری دوبارهٔ پیکربندی nginx همهٔ میرورها', onclick: () => busy(applyBtn, async () => {
     try {
       const res = await POST('/nginx/apply', { force: true });
       nginxResultDialog('پیکربندی nginx اعمال شد', res);
     } catch (e) { showError(e); }
   }) });
-  replace(ctx.el,
-    h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'میرورها'), note),
-      h('span', { class: 'spacer' }), search, applyBtn,
-      !state.me.node && h('a', { href: '#/mirrors/new', class: 'btn primary' }, icon('plus'), 'میرور جدید')),
-    tiles);
 
-  let list = [], traffic = [];
-  const tile = (m) => {
-    const q = encodeURIComponent(m.id);
-    const st = m.stats || { jobs: {}, files: 0, files_bytes: 0 };
-    const j = st.jobs || {};
-    const days = dailySeries(traffic.filter(r => r.mirror_id === m.id), 14);
-    const hit = days.reduce((n, d) => n + d.a, 0), all = hit + days.reduce((n, d) => n + d.b, 0);
-    const act = (href, ic, title) => h('a', { href, class: 'btn sm ghost icon', title, 'aria-label': `${title} ${m.id}` }, icon(ic));
-    const waiting = (j.queued || 0) + (j.running || 0);
-    return h('article', { class: ['card', 'mtile', !m.enabled && 'off'] },
-      h('div', { class: 'mt-top' },
-        h('div', { class: 'mt-name' }, h('a', { href: `#/mirrors/${q}/stats` }, m.id), h('span', { class: 'spacer' }),
-          !m.enabled && h('span', { class: 'badge' }, 'غیرفعال'),
-          m.custom_nginx && h('span', { class: 'badge accent' }, 'nginx سفارشی'),
-          !m.tls_cert && h('span', { class: 'badge warn' }, 'بدون HTTPS')),
-        h('div', { class: 'mt-route' }, h('div', { title: m.domains.join(' ') }, m.domains.join('  ')), h('div', { title: m.origin }, m.origin))),
-      spark(days),
-      h('div', { class: 'mt-figs' },
-        h('div', null, h('b', null, fmtBytes(all)), '14 روز'),
-        h('div', null, h('b', null, all ? fmtPct(hit / all) : '—'), 'از دیسک'),
-        h('div', null, h('b', null, fmtBytes(st.files_bytes)), `${fmtNum(st.files)} فایل`)),
-      h('div', { class: 'mt-acts' },
-        act(`#/mirrors/${q}`, 'sliders', 'تنظیمات'), act(`#/mirrors/${q}/nginx`, 'code', 'پیکربندی nginx'),
-        act(`#/mirrors/${q}/files`, 'folder', 'فایل‌ها'), act(`#/jobs?mirror=${q}`, 'download', 'صف دانلود'), act(`#/requests?mirror=${q}`, 'list', 'درخواست‌ها'),
-        h('span', { class: 'spacer' }),
-        waiting > 0 && h('span', { class: 'badge info' }, `${fmtNum(waiting)} در صف`),
-        j.failed > 0 && h('a', { class: 'badge bad', href: '#/jobs?status=failed&mirror=' + q }, `${fmtNum(j.failed)} ناموفق`)));
+  // The chosen order is kept for the next visit.
+  const [key0, dir0] = (localStorage.getItem('lm_mirrors_sort') || '').split(':');
+  const st = { sort: MIRROR_COLS.some(c => c[0] === key0) ? key0 : 'name', dir: dir0 === 'desc' ? 'desc' : 'asc', view: 'all' };
+  const setSort = (key, dir) => {
+    st.sort = key; st.dir = dir;
+    localStorage.setItem('lm_mirrors_sort', key + ':' + dir);
+    render();
   };
+  const search = h('input', { class: 'input sm search', type: 'search', placeholder: 'نام، دامنه یا مبدأ', 'aria-label': 'جستجوی میرور', oninput: () => render() });
+  const views = segmented([['all', 'همه'], ['failed', 'دانلود ناموفق'], ['off', 'غیرفعال']], st.view, (v) => { st.view = v; render(); }, 'نمایش');
+  // Narrow screens have no column headers to click.
+  const order = h('select', { class: 'input sm mr-order', 'aria-label': 'ترتیب', onchange: () => setSort(...order.value.split(':')) },
+    MIRROR_COLS.map(([key, label, , first]) => (first === 'asc' ? ['asc', 'desc'] : ['desc', 'asc']).map(d =>
+      h('option', { value: key + ':' + d }, `${label}: ${first === 'asc' ? (d === 'asc' ? 'الف تا ی' : 'ی تا الف') : d === 'desc' ? 'بیشترین' : 'کمترین'}`))));
+  const toolbar = h('div', { class: 'toolbar hidden' }, search, views, order);
+  const body = h('div');
+  replace(ctx.el,
+    h('div', { class: 'page-head own-row' }, h('div', null, h('h1', null, 'میرورها'), note),
+      h('span', { class: 'spacer' }), applyBtn,
+      !state.me.node && h('a', { href: '#/mirrors/new', class: 'btn primary' }, icon('plus'), 'میرور جدید')),
+    h('section', { class: 'card mlist' }, toolbar, body));
+
+  let rows = [];
+  const openMenu = () => body.querySelector('.menu:popover-open');
+  const closeMenu = () => { const el = openMenu(); if (el) el.hidePopover(); };
+  scroller().addEventListener('scroll', closeMenu, { passive: true });
+  ctx.onDispose(() => scroller().removeEventListener('scroll', closeMenu));
+
+  const dash = () => h('span', { class: 'faint' }, '—');
+  const share = (hit, all) => all ? h('div', { class: 'mr-share' }, h('span', null, fmtPct(hit / all)),
+    h('div', { class: 'split', 'aria-hidden': 'true' }, h('i', { css: { transform: `scaleX(${(hit / all).toFixed(4)})` } }))) : dash();
+  const rowMenu = (m, q, i) => {
+    const link = (href, ic, label) => h('a', { href }, icon(ic), label);
+    const id = 'mirror-menu-' + i;
+    const more = h('button', { type: 'button', class: 'btn sm ghost icon mr-more', popovertarget: id, title: 'بخش‌های دیگر', 'aria-label': 'بخش‌های دیگر ' + m.id }, icon('more'));
+    const menu = h('div', { class: 'menu', id, popover: 'auto', onbeforetoggle: (e) => {
+      if (e.newState !== 'open') return;
+      const r = more.getBoundingClientRect(), up = r.bottom + 200 > innerHeight;
+      Object.assign(menu.style, { left: Math.max(8, r.left) + 'px', top: up ? 'auto' : r.bottom + 4 + 'px', bottom: up ? innerHeight - r.top + 4 + 'px' : 'auto' });
+    } }, link(`#/mirrors/${q}/stats`, 'bars', 'آمار'), link(`#/mirrors/${q}/nginx`, 'code', 'پیکربندی nginx'),
+    link(`#/jobs?mirror=${q}`, 'download', 'صف دانلود'), link(`#/requests?mirror=${q}`, 'list', 'درخواست‌ها'));
+    return [more, menu];
+  };
+  const row = ({ m, st: s, days, hit, all, waiting, failed }, i) => {
+    const q = encodeURIComponent(m.id), href = `#/mirrors/${q}/stats`;
+    const act = (to, ic, title) => h('a', { href: to, class: 'btn sm ghost icon', title, 'aria-label': `${title} ${m.id}` }, icon(ic));
+    const quota = m.max_disk_bytes > 0 ? s.files_bytes / m.max_disk_bytes : 0;
+    const origin = m.origin.replace(/^https:\/\//, '');
+    const cell = (k, ...kids) => { const c = MIRROR_COLS.find(x => x[0] === k); return h('td', { class: c[2], 'data-label': c[1] }, kids); };
+    return h('tr', { class: [!m.enabled && 'off'], onclick: (e) => {
+      // The whole row opens the mirror; its links, menu and selected text do not.
+      if (e.target.closest('a, button, .menu') || String(getSelection())) return;
+      if (e.ctrlKey || e.metaKey) window.open(href, '_blank', 'noopener'); else location.hash = href;
+    } },
+    cell('name', h('div', { class: 'mr-id' }, h('a', { href, title: m.id }, m.id),
+      !m.enabled && h('span', { class: 'badge' }, 'غیرفعال'),
+      m.custom_nginx && h('span', { class: 'badge accent', title: 'پیکربندی nginx سفارشی دارد' }, 'nginx'),
+      !m.tls_cert && h('span', { class: 'badge warn' }, 'بدون HTTPS')),
+    h('div', { class: 'mr-sub', title: m.domains.join('\n') }, m.domains[0], m.domains.length > 1 && h('span', { class: 'faint' }, ` +${m.domains.length - 1}`)),
+    h('div', { class: 'mr-sub mr-from', title: m.origin }, origin)),
+    cell('origin', h('div', { class: 'mr-sub', title: m.origin }, origin)),
+    cell('traffic', h('div', { class: 'mr-trend' }, dayBars(days), h('b', null, all ? fmtBytes(all) : dash()))),
+    cell('hit', share(hit, all)),
+    cell('stored', h('b', null, fmtBytes(s.files_bytes)),
+      quota > 0 ? h('small', { class: quota >= 0.85 && 'warn-text', title: `سهمیهٔ دیسک؛ ${fmtNum(s.files)} فایل` }, fmtPct(quota) + ' از ' + fmtBytes(m.max_disk_bytes, 0))
+        : h('small', null, `${fmtNum(s.files)} فایل`)),
+    h('td', { class: ['mr-queue', !failed && !waiting && 'none'], 'data-label': 'صف دانلود' }, h('div', { class: 'mr-jobs' },
+      failed > 0 && h('a', { class: 'badge bad', href: '#/jobs?status=failed&mirror=' + q }, `${fmtNum(failed)} ناموفق`),
+      waiting > 0 && h('a', { class: 'badge info', href: '#/jobs?mirror=' + q }, `${fmtNum(waiting)} در صف`),
+      !failed && !waiting && dash())),
+    h('td', { class: 'actions' }, act(`#/mirrors/${q}/files`, 'folder', 'فایل‌ها'), act(`#/mirrors/${q}`, 'sliders', 'تنظیمات'), rowMenu(m, q, i)));
+  };
+
   const render = () => {
     const w = search.value.trim().toLowerCase();
-    const shown = list.filter(m => [m.id, ...m.domains, m.origin].join(' ').toLowerCase().includes(w));
-    search.classList.toggle('hidden', list.length < 7);
-    replace(note, list.length ? `${fmtNum(list.length)} میرور، ${fmtNum(list.filter(m => m.enabled).length)} فعال` : 'هر میرور یک یا چند دامنه را به یک مبدأ وصل می‌کند');
-    replace(tiles, shown.map(tile),
-      !w && !state.me.node && h('a', { class: 'mt-new', href: '#/mirrors/new' }, icon('plus'), list.length ? 'میرور جدید' : 'اولین میرور را بسازید'),
-      w && !shown.length && h('div', { class: 'empty' }, 'میروری با این مشخصات پیدا نشد'));
+    const failed = rows.filter(r => r.failed), off = rows.filter(r => !r.m.enabled);
+    views.count('failed', failed.length, true);
+    views.count('off', off.length);
+    toolbar.classList.toggle('hidden', rows.length < 2);
+    order.value = st.sort + ':' + st.dir;
+    replace(note, rows.length ? `${fmtNum(rows.length)} میرور، ${fmtNum(rows.length - off.length)} فعال` : 'هر میرور یک یا چند دامنه را به یک مبدأ وصل می‌کند');
+    if (!rows.length) {
+      replace(body, h('div', { class: 'empty' }, h('p', null, 'هنوز میروری ندارید'),
+        !state.me.node && h('a', { href: '#/mirrors/new', class: 'btn' }, icon('plus'), 'ساخت اولین میرور')));
+      return;
+    }
+    const value = MIRROR_COLS.find(c => c[0] === st.sort)[4], sign = st.dir === 'asc' ? 1 : -1;
+    const byName = (a, b) => a.m.id.localeCompare(b.m.id, 'en', { numeric: true });
+    const shown = (st.view === 'failed' ? failed : st.view === 'off' ? off : rows)
+      .filter(r => [r.m.id, ...r.m.domains, r.m.origin].join(' ').toLowerCase().includes(w))
+      .sort((a, b) => {
+        const x = value(a), y = value(b);
+        return sign * (typeof x === 'string' ? x.localeCompare(y, 'en', { numeric: true }) : x - y) || byName(a, b);
+      });
+    const head = ([key, label, cls, first]) => {
+      const on = st.sort === key;
+      return { cls, sort: rows.length > 1 && on ? st.dir : null, label: rows.length < 2 ? label : h('button', { type: 'button', class: ['sort', on && 'on', (on ? st.dir : first) === 'asc' && 'asc'], 'data-key': key, onclick: () => {
+        setSort(key, on ? (st.dir === 'asc' ? 'desc' : 'asc') : first);
+        body.querySelector(`.sort[data-key="${key}"]`)?.focus(); // the header was drawn again
+      } }, label, icon('up')) };
+    };
+    const el = table([...MIRROR_COLS.map(head), { label: h('span', { class: 'sr-only' }, 'کارها'), cls: 'actions' }], shown.map(row),
+      w ? 'میروری با این مشخصات پیدا نشد' : st.view === 'failed' ? 'هیچ میروری دانلود ناموفق ندارد' : 'میرور غیرفعالی ندارید');
+    if (shown.length > 1) {
+      const sum = (f) => shown.reduce((n, r) => n + f(r), 0), all = sum(r => r.all);
+      el.firstChild.append(h('tfoot', null, h('tr', null, h('th', { scope: 'row', class: 'mr-name' }, `جمع ${fmtNum(shown.length)} میرور`), h('td', { class: 'mr-origin' }),
+        h('td', { class: 'mr-traffic', 'data-label': 'ترافیک 14 روز' }, h('b', null, fmtBytes(all))),
+        h('td', { class: 'mr-hit', 'data-label': 'از دیسک' }, share(sum(r => r.hit), all)),
+        h('td', { class: 'mr-stored', 'data-label': 'ذخیره‌شده' }, h('b', null, fmtBytes(sum(r => r.st.files_bytes))), h('small', null, `${fmtNum(sum(r => r.st.files))} فایل`)),
+        h('td', { class: 'mr-queue none' }), h('td', { class: 'actions' }))));
+    }
+    replace(body, el);
   };
-  [list, traffic] = await Promise.all([loadMirrors(), GET('/traffic?days=14').catch(() => [])]);
-  if (ctx.alive) render();
+
+  const [list, traffic] = await Promise.all([loadMirrors(), GET('/traffic?days=14').catch(() => [])]);
+  if (!ctx.alive) return;
+  rows = list.map(m => {
+    const s = m.stats || { jobs: {}, files: 0, files_bytes: 0 }, j = s.jobs || {};
+    const days = dailySeries(traffic.filter(r => r.mirror_id === m.id), 14);
+    const hit = days.reduce((n, d) => n + d.a, 0);
+    return { m, st: s, days, hit, all: hit + days.reduce((n, d) => n + d.b, 0), waiting: (j.queued || 0) + (j.running || 0), failed: j.failed || 0 };
+  });
+  render();
 }
 
 function nginxResultDialog(title, res) {
