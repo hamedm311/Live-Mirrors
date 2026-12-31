@@ -172,7 +172,11 @@ func (m *Manager) evict(ctx context.Context, ids []string, need int64, reason st
 				skip[k] = true
 				continue
 			}
-			size, err := m.removeFile(ctx, f.MirrorID, f.Path)
+			var size int64
+			if m.unlessLocked(ctx, f.MirrorID, f.Path, func() { size, err = m.removeFile(ctx, f.MirrorID, f.Path) }) {
+				skip[k] = true
+				continue
+			}
 			if err != nil {
 				m.log.Warn("evict file", "mirror", f.MirrorID, "path", f.Path, "err", err)
 				skip[k] = true
@@ -246,12 +250,17 @@ func pruneEmptyDirs(root, dir string) {
 	}
 }
 
-// DeleteFile removes a stored file on admin request.
+// DeleteFile removes a stored file on admin request. A locked file has to be
+// unlocked first: deleted, it would come back in another version.
 func (m *Manager) DeleteFile(ctx context.Context, mirrorID, p string) (int64, error) {
 	if m.isActive(mirrorID, p) {
 		return 0, errors.New("file is being downloaded; cancel the job first")
 	}
-	size, err := m.removeFile(ctx, mirrorID, p)
+	var size int64
+	var err error
+	if m.unlessLocked(ctx, mirrorID, p, func() { size, err = m.removeFile(ctx, mirrorID, p) }) {
+		return 0, ErrLocked
+	}
 	if err == nil {
 		m.log.Info("file deleted by admin", "mirror", mirrorID, "path", p, "bytes", size)
 	}
@@ -293,19 +302,21 @@ type PurgeResult struct {
 	Deleted int   `json:"deleted"`
 	Bytes   int64 `json:"bytes"`
 	Skipped int   `json:"skipped"` // being downloaded right now, or not removable
+	Locked  int   `json:"locked"`  // kept because they are locked
 }
 
 // PurgeMirror deletes every cached file of a mirror, so each one is fetched
 // from the origin again on its next request. Files on disk that the database
-// does not know yet are picked up first; files being downloaded are skipped.
+// does not know yet are picked up first; files being downloaded are skipped
+// and locked files stay.
 func (m *Manager) PurgeMirror(ctx context.Context, mirrorID string) (PurgeResult, error) {
 	var res PurgeResult
 	if _, err := m.Reconcile(ctx, mirrorID); err != nil {
 		return res, err
 	}
 	for {
-		// Deleted rows leave the list, so only the skipped ones are stepped over.
-		files, _, err := m.st.ListFiles(ctx, store.FileFilter{MirrorID: mirrorID, Sort: "path", Limit: 500, Offset: res.Skipped})
+		// Deleted rows leave the list, so only the ones that stay are stepped over.
+		files, _, err := m.st.ListFiles(ctx, store.FileFilter{MirrorID: mirrorID, Sort: "path", Limit: 500, Offset: res.Skipped + res.Locked})
 		if err != nil {
 			return res, err
 		}
@@ -320,7 +331,11 @@ func (m *Manager) PurgeMirror(ctx context.Context, mirrorID string) (PurgeResult
 				res.Skipped++
 				continue
 			}
-			size, err := m.removeFile(ctx, mirrorID, f.Path)
+			var size int64
+			if m.unlessLocked(ctx, mirrorID, f.Path, func() { size, err = m.removeFile(ctx, mirrorID, f.Path) }) {
+				res.Locked++
+				continue
+			}
 			if err != nil {
 				res.Skipped++
 				m.log.Warn("purge: file not removed", "mirror", mirrorID, "path", f.Path, "err", err)
@@ -330,6 +345,6 @@ func (m *Manager) PurgeMirror(ctx context.Context, mirrorID string) (PurgeResult
 			res.Bytes += size
 		}
 	}
-	m.log.Info("mirror cache purged by admin", "mirror", mirrorID, "files", res.Deleted, "bytes", res.Bytes, "skipped", res.Skipped)
+	m.log.Info("mirror cache purged by admin", "mirror", mirrorID, "files", res.Deleted, "bytes", res.Bytes, "skipped", res.Skipped, "locked", res.Locked)
 	return res, nil
 }

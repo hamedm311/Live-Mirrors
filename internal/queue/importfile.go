@@ -42,6 +42,9 @@ func (m *Manager) Import(ctx context.Context, mirrorID, reqPath string, meta sto
 	if m.isActive(mirrorID, p) {
 		return ErrBusy
 	}
+	if m.isLocked(ctx, mirrorID, p) {
+		return ErrLocked
+	}
 	if meta.Size < 0 || (mir.MaxFileSize > 0 && meta.Size > mir.MaxFileSize) {
 		return errors.New("the file is larger than this mirror stores")
 	}

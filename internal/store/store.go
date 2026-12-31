@@ -210,6 +210,10 @@ var migrations = [][]string{
 		`UPDATE files SET next_check_at = CAST(strftime('%s', 'now') AS INTEGER)
 			WHERE next_check_at > 0 AND check_error LIKE 'HTTP 4% on origin; local copy kept'`,
 	},
+	{ // 10: files an admin keeps as they are
+		`ALTER TABLE files ADD COLUMN locked_at INTEGER NOT NULL DEFAULT 0`,
+		`CREATE INDEX files_locked ON files (mirror_id, path) WHERE locked_at > 0`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -655,7 +659,8 @@ func (s *Store) AddMisses(ctx context.Context, mirrorID, path string, n int) err
 // RetryJob re-queues a failed (or done) job on admin request.
 func (s *Store) RetryJob(ctx context.Context, id int64) error {
 	now := time.Now().Unix()
-	res, err := s.db.ExecContext(ctx, `UPDATE jobs SET status=?, attempts=0, next_attempt_at=?, last_error='',
+	// An automatic refresh becomes one the admin asked for.
+	res, err := s.db.ExecContext(ctx, `UPDATE jobs SET status=?, reason=CASE reason WHEN 'refresh' THEN 'update' ELSE reason END, attempts=0, next_attempt_at=?, last_error='',
 		http_status=0, started_at=0, finished_at=0, updated_at=? WHERE id=? AND status IN (?, ?)`,
 		model.JobQueued, now, now, id, model.JobFailed, model.JobDone)
 	if err != nil {
@@ -684,6 +689,12 @@ func (s *Store) RemoveJob(ctx context.Context, id int64) error {
 		return ErrConflict
 	}
 	return nil
+}
+
+// DropJob forgets a job that must not run any more, whatever its state.
+func (s *Store) DropJob(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id=?`, id)
+	return err
 }
 
 type JobFilter struct {

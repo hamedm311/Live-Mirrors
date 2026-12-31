@@ -48,6 +48,7 @@
   - چک با یک GET شرطی (`If-None-Match` و `If-Modified-Since`) همراه با `Range: bytes=0-0` انجام می‌شود. اگر فایل تغییر نکرده باشد، سورس فقط 304 برمی‌گرداند و بدنه‌ای منتقل نمی‌شود.
   - اگر فایل تغییر کرده باشد، یک job از نوع `refresh` ساخته می‌شود. تا وقتی فایل جدید کامل نشده، فایل قبلی سرو می‌شود و بعد به‌صورت اتمیک جایگزین می‌شود.
   - اگر فایل از سورس حذف شده باشد (404 یا 410)، **نسخه‌ی محلی هم حذف می‌شود** و در لاگ ثبت می‌شود. خطاهای دیگر مثل 403، 5xx یا قطعی شبکه چیزی را حذف نمی‌کنند.
+- **قفل فایل** (فایل‌ها ← دکمه‌ی قفل، یا `livemirror files lock`): نسخه‌ی فعلی فایل ثابت می‌ماند. فایل قفل‌شده بازبینی و به‌روزرسانی خودکار نمی‌شود، با 404 مبدأ یا کمبود فضا حذف نمی‌شود و در «حذف همه‌ی کش» هم می‌ماند. فقط «دانلود دوباره» توسط ادمین آن را به‌روز می‌کند و بعد از آن هم قفل می‌ماند. قفل مخصوص همان سرور است و به Nodeها منتقل نمی‌شود.
 - **قوانین (rules):** اولین قانونی که منطبق شود اعمال می‌شود.
   - `PATTERN:nostore`: فایل همیشه پراکسی می‌شود و هرگز ذخیره نمی‌شود.
   - `PATTERN:6h`: بازه‌ی بازبینی اختصاصی برای فایل‌های منطبق.
@@ -368,6 +369,8 @@ sudo livemirror files -mirror directadmin -sort lru        # recent|lru|size|hit
 sudo livemirror files rm directadmin /services/x.tgz
 sudo livemirror files refresh -check directadmin /services/x.tgz   # فقط بازبینی فوری
 sudo livemirror files refresh directadmin /services/x.tgz          # دانلود دوباره
+sudo livemirror files lock directadmin /services/x.tgz             # دیگر خودکار عوض نشود (unlock: باز کردن)
+sudo livemirror files -locked                                      # فهرست فایل‌های قفل‌شده
 sudo livemirror files reconcile directadmin
 sudo livemirror disk
 sudo livemirror traffic -days 30

@@ -77,9 +77,10 @@ Queue:
   stats
 
 Files and storage:
-  files [-mirror ID] [-q TEXT] [-sort recent|lru|size|hits|check|path] [-limit N]
+  files [-mirror ID] [-q TEXT] [-locked] [-sort recent|lru|size|hits|check|path] [-limit N]
   files rm <id> <path>...       delete stored files (next request fetches them again)
   files refresh [-check] <id> <path>...   download again (or only re-check) now
+  files lock|unlock <id> <path>...   keep files as they are: only "files refresh" replaces them
   files reconcile <id>          index files already on disk / forget vanished ones
   disk                          usage, quotas and free space
   traffic [-mirror ID] [-days N]   daily hits / misses

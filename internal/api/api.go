@@ -100,6 +100,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/mirrors/{id}/files", s.listDir)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/files/delete", s.deleteFiles)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/files/refresh", s.refreshFiles)
+	mux.HandleFunc("POST /api/v1/mirrors/{id}/files/lock", s.lockFiles(true))
+	mux.HandleFunc("POST /api/v1/mirrors/{id}/files/unlock", s.lockFiles(false))
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/reconcile", s.reconcile)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/purge", s.purge)
 	mux.HandleFunc("GET /api/v1/requests", s.listRequests)
@@ -690,7 +692,8 @@ func (s *Server) removeJob(w http.ResponseWriter, r *http.Request) {
 
 func fileFilter(r *http.Request) store.FileFilter {
 	q := r.URL.Query()
-	f := store.FileFilter{MirrorID: q.Get("mirror"), Search: q.Get("q"), Sort: q.Get("sort"), Order: q.Get("order")}
+	f := store.FileFilter{MirrorID: q.Get("mirror"), Search: q.Get("q"), Sort: q.Get("sort"), Order: q.Get("order"),
+		Locked: q.Get("locked") == "1"}
 	f.Limit, _ = strconv.Atoi(q.Get("limit"))
 	f.Offset, _ = strconv.Atoi(q.Get("offset"))
 	if dir := strings.Trim(q.Get("dir"), "/"); dir != "" {
@@ -757,6 +760,34 @@ func (s *Server) readPaths(w http.ResponseWriter, r *http.Request) (pathsBody, b
 	return in, true
 }
 
+// outcomeKept: a locked file was left alone.
+const outcomeKept = "kept_locked"
+
+// lockFiles locks files, so nothing automatic changes them, or unlocks them.
+func (s *Server) lockFiles(lock bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		in, ok := s.readPaths(w, r)
+		if !ok {
+			return
+		}
+		missing, err := s.Queue.SetLocks(r.Context(), r.PathValue("id"), in.Paths, lock)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		out := make([]pathResult, len(in.Paths))
+		for i, p := range in.Paths {
+			out[i] = pathResult{Path: p, Outcome: "unlocked"}
+			if missing[p] {
+				out[i] = pathResult{Path: p, Error: store.ErrNotFound.Error()}
+			} else if lock {
+				out[i].Outcome = "locked"
+			}
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
 func (s *Server) deleteFiles(w http.ResponseWriter, r *http.Request) {
 	in, ok := s.readPaths(w, r)
 	if !ok {
@@ -766,7 +797,9 @@ func (s *Server) deleteFiles(w http.ResponseWriter, r *http.Request) {
 	for _, p := range in.Paths {
 		size, err := s.Queue.DeleteFile(r.Context(), r.PathValue("id"), p)
 		res := pathResult{Path: p, Outcome: "deleted", Bytes: size}
-		if err != nil {
+		if errors.Is(err, queue.ErrLocked) {
+			res = pathResult{Path: p, Outcome: outcomeKept}
+		} else if err != nil {
 			res = pathResult{Path: p, Error: err.Error()}
 		}
 		out = append(out, res)
@@ -784,13 +817,15 @@ func (s *Server) refreshFiles(w http.ResponseWriter, r *http.Request) {
 	for _, p := range in.Paths {
 		res := pathResult{Path: p}
 		if in.CheckOnly {
-			if err := s.Queue.ScheduleCheck(r.Context(), id, p); err != nil {
+			if err := s.Queue.ScheduleCheck(r.Context(), id, p); errors.Is(err, queue.ErrLocked) {
+				res.Outcome = outcomeKept
+			} else if err != nil {
 				res.Error = err.Error()
 			} else {
 				res.Outcome = "check_scheduled"
 			}
 		} else {
-			o, err := s.Queue.Enqueue(r.Context(), id, p, queue.EnqueueOptions{Reason: queue.ReasonRefresh, Refresh: true})
+			o, err := s.Queue.Enqueue(r.Context(), id, p, queue.EnqueueOptions{Reason: queue.ReasonUpdate, Refresh: true})
 			res.Outcome = string(o)
 			if err != nil {
 				res.Error = err.Error()

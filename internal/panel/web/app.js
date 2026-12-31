@@ -67,6 +67,7 @@ const ICONS = {
   x: 'M18 6 6 18M6 6l12 12',
   eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
   lock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4',
+  unlock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 7.7-1.5',
   moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z',
   sun: 'M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4',
   auto: 'M12 3a9 9 0 1 0 0 18zM12 3a9 9 0 0 1 0 18',
@@ -214,11 +215,12 @@ const STATUS = {
   done: ['کامل', 'good'],
   failed: ['ناموفق', 'bad'],
 };
-const REASON = { miss: 'درخواست کاربر', manual: 'دستی', refresh: 'به‌روزرسانی' };
+const REASON = { miss: 'درخواست کاربر', manual: 'دستی', refresh: 'به‌روزرسانی', update: 'به‌روزرسانی دستی' };
 const OUTCOME = {
   created: 'به صف اضافه شد', requeued: 'دوباره در صف', already_queued: 'از قبل در صف',
   suppressed: 'اخیراً ناموفق (رد شد)', exists: 'از قبل روی دیسک', excluded: 'مشمول قانون عدم ذخیره',
   deleted: 'حذف شد', check_scheduled: 'بازبینی زمان‌بندی شد',
+  locked: 'قفل شد', unlocked: 'قفل باز شد', kept_locked: 'قفل است و دست نخورد',
 };
 
 function statusBadge(st) {
@@ -2721,7 +2723,7 @@ async function pageFiles(ctx) {
   const cleanDir = (d) => { const t = (d || '').replace(/^\/+|\/+$/g, ''); return t ? `/${t}/` : '/'; };
   const st = {
     mirror: fixed || ctx.query.get('mirror') || state.mirrors[0].id, dir: cleanDir(ctx.query.get('dir')),
-    view: ctx.query.get('view') === 'all' ? 'all' : '', sort: ctx.query.get('sort') || 'path', order: ctx.query.get('order') || '',
+    view: ['all', 'locked'].includes(ctx.query.get('view')) ? ctx.query.get('view') : '', sort: ctx.query.get('sort') || 'path', order: ctx.query.get('order') || '',
     q: ctx.query.get('q') || '', offset: parseInt(ctx.query.get('offset'), 10) || 0,
   };
   if (!FILE_COLS.some(c => c[0] === st.sort)) st.sort = 'path';
@@ -2732,7 +2734,7 @@ async function pageFiles(ctx) {
   const bulk = h('div', { class: 'toolbar hidden' });
   const search = h('input', { class: 'input sm search', type: 'search', placeholder: 'جستجو در این پوشه', value: st.q, 'aria-label': 'جستجو در این پوشه',
     oninput: debounce(() => { st.q = search.value.trim(); st.offset = 0; refresh(); }, 300) });
-  const views = segmented([['', 'پوشه‌ها'], ['all', 'همهٔ فایل‌ها']], st.view, (v) => { st.view = v; st.offset = 0; selected.clear(); refresh(); }, 'نمایش');
+  const views = segmented([['', 'پوشه‌ها'], ['all', 'همهٔ فایل‌ها'], ['locked', 'قفل‌شده‌ها']], st.view, (v) => { st.view = v; st.offset = 0; selected.clear(); refresh(); }, 'نمایش');
   const toolbar = h('div', null,
     h('div', { class: 'toolbar' },
       !fixed && mirrorSelect(st.mirror, (v) => { st.mirror = v; open('/'); }),
@@ -2774,11 +2776,11 @@ async function pageFiles(ctx) {
   const purgeBtn = btn('حذف همهٔ فایل‌های کش', { icon: 'trash', kind: 'danger', onclick: async () => {
     const id = st.mirror;
     if (!await confirmDialog({ title: 'حذف همهٔ فایل‌های کش ' + id, danger: true, ok: 'همه حذف شوند',
-      body: h('p', null, 'همهٔ فایل‌های ذخیره‌شدهٔ این میرور از دیسک پاک می‌شوند. هر فایل با اولین درخواست کاربر دوباره از مبدأ گرفته می‌شود. تنظیمات میرور دست نمی‌خورد و این کار برگشت ندارد') })) return;
+      body: h('p', null, 'همهٔ فایل‌های ذخیره‌شدهٔ این میرور از دیسک پاک می‌شوند. هر فایل با اولین درخواست کاربر دوباره از مبدأ گرفته می‌شود. فایل‌های قفل‌شده و تنظیمات میرور دست نمی‌خورند. این کار برگشت ندارد') })) return;
     busy(purgeBtn, async () => {
       try {
         const r = await POST('/mirrors/' + encodeURIComponent(id) + '/purge');
-        toast(`${fmtNum(r.deleted)} فایل حذف شد · ${fmtBytes(r.bytes)}` + (r.skipped ? ` · ${fmtNum(r.skipped)} مورد رد شد` : ''));
+        toast(`${fmtNum(r.deleted)} فایل حذف شد · ${fmtBytes(r.bytes)}` + (r.locked ? ` · ${fmtNum(r.locked)} فایل قفل‌شده ماند` : '') + (r.skipped ? ` · ${fmtNum(r.skipped)} مورد رد شد` : ''));
         refresh();
       } catch (e) { showError(e); }
     });
@@ -2804,7 +2806,21 @@ async function pageFiles(ctx) {
         ? await POST('/mirrors/' + encodeURIComponent(st.mirror) + '/files/delete', { paths })
         : await POST('/mirrors/' + encodeURIComponent(st.mirror) + '/files/refresh', { paths, check_only: kind === 'check' });
       const s = outcomeSummary(res);
-      toast(kind === 'delete' ? 'حذف انجام شد' : kind === 'check' ? 'بازبینی زمان‌بندی شد' : 'برای دانلود دوباره در صف قرار گرفت', { detail: s.text });
+      toast(res.every(r => r.outcome === 'kept_locked') ? 'قفل است؛ کاری انجام نشد' : kind === 'delete' ? 'حذف انجام شد' : kind === 'check' ? 'بازبینی زمان‌بندی شد' : 'برای دانلود دوباره در صف قرار گرفت', { detail: s.text });
+      if (s.errors.length) showError(new ApiError(400, 'برخی موارد ناموفق بودند', s.errors.map(e => `${e.path}: ${e.error}`).join('\n')));
+      selected.clear();
+      refresh();
+    } catch (e) { showError(e); }
+  };
+
+  const setLock = async (paths, lock) => {
+    try {
+      const s = outcomeSummary(await POST('/mirrors/' + encodeURIComponent(st.mirror) + '/files/' + (lock ? 'lock' : 'unlock'), { paths }));
+      if (s.errors.length < paths.length) {
+        toast(lock ? 'قفل شد' : 'قفل باز شد', { detail: lock
+          ? 'دیگر خودکار بازبینی، به‌روز یا حذف نمی‌شود. برای به‌روزرسانی، خودتان «دانلود دوباره» را بزنید.'
+          : 'از این به بعد مثل بقیهٔ فایل‌ها خودکار بازبینی می‌شود.' });
+      }
       if (s.errors.length) showError(new ApiError(400, 'برخی موارد ناموفق بودند', s.errors.map(e => `${e.path}: ${e.error}`).join('\n')));
       selected.clear();
       refresh();
@@ -2816,6 +2832,8 @@ async function pageFiles(ctx) {
     replace(bulk, h('b', null, `${fmtNum(selected.size)} مورد انتخاب شده`), h('span', { class: 'spacer' }),
       btn('بازبینی فوری', { size: 'sm', icon: 'clock', onclick: () => act('check', [...selected]) }),
       btn('دانلود دوباره', { size: 'sm', icon: 'refresh', onclick: () => act('refresh', [...selected]) }),
+      btn('قفل', { size: 'sm', icon: 'lock', onclick: () => setLock([...selected], true) }),
+      btn('باز کردن قفل', { size: 'sm', icon: 'unlock', onclick: () => setLock([...selected], false) }),
       btn('حذف', { size: 'sm', icon: 'trash', kind: 'danger', onclick: () => act('delete', [...selected]) }),
       btn('لغو انتخاب', { size: 'sm', kind: 'ghost', onclick: () => { selected.clear(); refresh(); } }));
   };
@@ -2878,15 +2896,18 @@ async function pageFiles(ctx) {
         h('td', { class: 'num' }, fmtNum(f.hits)),
         h('td', null, f.last_access_at ? timeEl(f.last_access_at) : dash()),
         h('td', null, timeEl(f.fetched_at)),
-        h('td', null, f.next_check_at ? timeEl(f.next_check_at) : h('span', { class: 'faint' }, 'هرگز')),
+        h('td', null, f.locked_at ? h('span', { class: 'badge accent', title: 'قفل از ' + fmtDate(f.locked_at) }, icon('lock'), 'قفل')
+          : f.next_check_at ? timeEl(f.next_check_at) : h('span', { class: 'faint' }, 'هرگز')),
         h('td', { class: 'actions' },
           url && h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', class: 'btn sm ghost icon', title: 'باز کردن فایل' }, icon('external')),
+          btn('', { icon: f.locked_at ? 'unlock' : 'lock', size: 'sm', kind: 'ghost', title: f.locked_at ? 'باز کردن قفل' : 'قفل کردن: بدون بازبینی و به‌روزرسانی خودکار',
+            onclick: () => setLock([f.path], !f.locked_at) }),
           btn('', { icon: 'refresh', size: 'sm', kind: 'ghost', title: 'دانلود دوباره', onclick: () => act('refresh', [f.path]) }),
-          btn('', { icon: 'trash', size: 'sm', kind: 'ghost', title: 'حذف', onclick: () => act('delete', [f.path]) }))));
+          btn('', { icon: 'trash', size: 'sm', kind: 'ghost', title: f.locked_at ? 'برای حذف، اول قفل را باز کنید' : 'حذف', disabled: !!f.locked_at, onclick: () => act('delete', [f.path]) }))));
     }
     all.checked = boxes.length > 0 && boxes.every(b => b.checked);
     const total = flat ? data.total : data.folder_count + data.file_count;
-    const empty = st.q ? 'فایلی با این مشخصات در این پوشه یافت نشد' : st.dir === '/' ? 'هنوز فایلی برای این میرور ذخیره نشده است' : 'این پوشه خالی است';
+    const empty = st.view === 'locked' ? 'فایل قفل‌شده‌ای اینجا نیست. با دکمهٔ قفل کنار هر فایل، نسخهٔ فعلی آن ثابت می‌ماند' : st.q ? 'فایلی با این مشخصات در این پوشه یافت نشد' : st.dir === '/' ? 'هنوز فایلی برای این میرور ذخیره نشده است' : 'این پوشه خالی است';
     renderPath(flat ? `${fmtNum(total)} فایل`
       : [data.folder_count && `${fmtNum(data.folder_count)} پوشه`, `${fmtNum(data.tree_files)} فایل`, fmtBytes(data.tree_bytes)].filter(Boolean).join(' · '));
     replace(body, table([{ label: boxes.length ? all : '', cls: 'sel' }, ...FILE_COLS.map(sortHead), { label: '' }], total ? rows : [], empty),
@@ -2899,7 +2920,7 @@ async function pageFiles(ctx) {
     setQuery(params());
     const my = ++seq;
     const flat = !!(st.view || st.q);
-    const p = { dir: st.dir, sort: st.sort, order: st.order, limit, offset: st.offset };
+    const p = { dir: st.dir, sort: st.sort, order: st.order, limit, offset: st.offset, locked: st.view === 'locked' ? 1 : '' };
     try {
       const data = flat ? await GET('/files' + qs({ ...p, mirror: st.mirror, q: st.q }))
         : await GET('/mirrors/' + encodeURIComponent(st.mirror) + '/files' + qs(p));

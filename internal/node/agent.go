@@ -873,6 +873,7 @@ func (a *Agent) serveMissing(r *http.Request) (any, error) {
 			out.Want = append(out.Want, i)
 		case err != nil:
 			return nil, err
+		case have.LockedAt != nil:
 		case have.Size != f.Size && olderThan(have.LastModified, f.LastModified):
 			out.Want = append(out.Want, i)
 		}
@@ -906,7 +907,7 @@ func (a *Agent) serveFile(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, queue.ErrNoSpace):
 		err = &channelError{Status: http.StatusInsufficientStorage, Msg: err.Error()}
-	case errors.Is(err, queue.ErrBusy):
+	case errors.Is(err, queue.ErrBusy), errors.Is(err, queue.ErrLocked):
 		err = &channelError{Status: http.StatusConflict, Msg: err.Error()}
 	}
 	reply(w, nil, err)

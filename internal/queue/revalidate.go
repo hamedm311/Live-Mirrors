@@ -69,6 +69,9 @@ func (m *Manager) checkFile(ctx context.Context, f store.FileRecord) {
 	if !ok || !mir.Enabled {
 		return
 	}
+	if m.isLocked(ctx, f.MirrorID, f.Path) { // since the list of due files was read
+		return
+	}
 	now := time.Now()
 	pol := mir.Policy(f.Path)
 	if pol.Revalidate <= 0 || pol.NoStore {
@@ -127,7 +130,10 @@ func (m *Manager) checkFile(ctx context.Context, f store.FileRecord) {
 			_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, soon, "")
 			return
 		}
-		size, err := m.removeFile(ctx, f.MirrorID, f.Path)
+		var size int64
+		if m.unlessLocked(ctx, f.MirrorID, f.Path, func() { size, err = m.removeFile(ctx, f.MirrorID, f.Path) }) {
+			return
+		}
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			m.counters.CheckErrors.Add(1)
 			mc.CheckErrors.Add(1)
@@ -143,7 +149,12 @@ func (m *Manager) checkFile(ctx context.Context, f store.FileRecord) {
 		m.counters.CheckChanged.Add(1)
 		mc.CheckChanged.Add(1)
 		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, next, "")
-		out, err := m.Enqueue(ctx, f.MirrorID, f.Path, EnqueueOptions{Reason: ReasonRefresh, Refresh: true})
+		var out store.EnqueueOutcome
+		if m.unlessLocked(ctx, f.MirrorID, f.Path, func() {
+			out, err = m.Enqueue(ctx, f.MirrorID, f.Path, EnqueueOptions{Reason: ReasonRefresh, Refresh: true})
+		}) {
+			return
+		}
 		log.Info("file changed on origin, refresh queued", "outcome", out, "err", err,
 			"old_size", f.Size, "new_size", res.Size, "old_etag", f.ETag, "new_etag", res.ETag)
 	default:
@@ -171,6 +182,9 @@ func (m *Manager) confirmGone(ctx context.Context, mir model.Mirror, p string, k
 
 // ScheduleCheck makes files due for revalidation right away.
 func (m *Manager) ScheduleCheck(ctx context.Context, mirrorID, p string) error {
+	if m.isLocked(ctx, mirrorID, p) {
+		return ErrLocked
+	}
 	if err := m.st.ScheduleCheck(ctx, mirrorID, p); err != nil {
 		return err
 	}

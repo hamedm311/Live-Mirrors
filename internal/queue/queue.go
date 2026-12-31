@@ -34,12 +34,14 @@ var (
 
 	errCancelled  = errors.New("cancelled by admin")
 	errMirrorGone = errors.New("mirror removed or disabled")
+	errLocked     = errors.New("file locked by admin")
 )
 
 const (
 	ReasonMiss    = "miss"
 	ReasonManual  = "manual"
 	ReasonRefresh = "refresh" // origin changed: replace the stored copy
+	ReasonUpdate  = "update"  // the admin wants the stored copy replaced
 )
 
 type Config struct {
@@ -87,7 +89,8 @@ type Manager struct {
 	revalWake chan struct{}
 	diskWake  chan struct{}
 
-	recomputeMu sync.Mutex // see recomputeChecks
+	recomputeMu sync.Mutex   // see recomputeChecks
+	lockMu      sync.RWMutex // see unlessLocked
 
 	mu        sync.Mutex
 	active    map[int64]*active
@@ -647,7 +650,12 @@ func (m *Manager) process(ctx context.Context, a *active) {
 		_ = m.st.MarkFailed(db, job.ID, "path is excluded by a no_store rule", 0)
 		return
 	}
-	refresh := job.Reason == ReasonRefresh
+	refresh := job.Reason == ReasonRefresh || job.Reason == ReasonUpdate
+	if job.Reason == ReasonRefresh && m.isLocked(db, job.MirrorID, job.Path) {
+		_ = m.st.DropJob(db, job.ID)
+		log.Info("refresh dropped: the file is locked")
+		return
+	}
 	var existing int64
 	if st, err := os.Stat(dest); err == nil && st.Mode().IsRegular() {
 		if !refresh {
@@ -696,6 +704,14 @@ func (m *Manager) process(ctx context.Context, a *active) {
 				m.counters.Cancelled.Add(1)
 				m.mc(job.MirrorID).Cancelled.Add(1)
 				log.Info("download cancelled by admin")
+				return
+			}
+			if errors.Is(context.Cause(ctx), errLocked) {
+				part, meta := fetcher.PartPaths(tmpDir, dest)
+				os.Remove(part)
+				os.Remove(meta)
+				_ = m.st.DropJob(db, job.ID)
+				log.Info("refresh stopped: the file was locked")
 				return
 			}
 			_ = m.st.RequeueInterrupted(db, job.ID, a.done.Load(), a.total.Load())

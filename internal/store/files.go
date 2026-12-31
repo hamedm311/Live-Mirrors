@@ -27,21 +27,27 @@ type FileRecord struct {
 	CheckedAt    *time.Time `json:"checked_at,omitempty"`
 	NextCheckAt  *time.Time `json:"next_check_at,omitempty"`
 	CheckError   string     `json:"check_error,omitempty"`
+	// LockedAt is set while an admin keeps this version: nothing automatic
+	// checks, replaces or deletes the file, so there is no next check either.
+	LockedAt *time.Time `json:"locked_at,omitempty"`
 }
 
 const fileCols = `mirror_id, path, size, etag, last_modified, content_type, sha256, fetched_at,
-	last_access_at, hits, checked_at, next_check_at, check_error`
+	last_access_at, hits, checked_at, next_check_at, check_error, locked_at`
 
 // lruExpr must match the files_lru index expression.
 const lruExpr = `MAX(last_access_at, fetched_at)`
 
 func scanFile(sc scanner) (FileRecord, error) {
 	var f FileRecord
-	var lm, fetched, access, checked, next int64
+	var lm, fetched, access, checked, next, locked int64
 	err := sc.Scan(&f.MirrorID, &f.Path, &f.Size, &f.ETag, &lm, &f.ContentType, &f.SHA256, &fetched,
-		&access, &f.Hits, &checked, &next, &f.CheckError)
+		&access, &f.Hits, &checked, &next, &f.CheckError, &locked)
 	f.LastModified, f.FetchedAt, f.LastAccessAt = ptrUnix(lm), fromUnix(fetched), ptrUnix(access)
-	f.CheckedAt, f.NextCheckAt = ptrUnix(checked), ptrUnix(next)
+	f.CheckedAt, f.LockedAt = ptrUnix(checked), ptrUnix(locked)
+	if locked == 0 {
+		f.NextCheckAt = ptrUnix(next)
+	}
 	return f, err
 }
 
@@ -58,6 +64,7 @@ type FileFilter struct {
 	// Dir ("/a/b/") keeps only files in that directory and below it.
 	Dir    string
 	Search string
+	Locked bool // only locked files
 	// Sort is a key of fileSorts; Order (asc, desc) overrides its direction.
 	Sort   string
 	Order  string
@@ -97,8 +104,8 @@ func (fs fileSort) sql() string {
 	if fs.desc {
 		out += " DESC"
 	}
-	if fs.expr == "next_check_at" { // 0 means never: always last
-		out = "next_check_at = 0, " + out
+	if fs.expr == "next_check_at" { // never checked: always last
+		out = "(next_check_at = 0 OR locked_at > 0), " + out
 	}
 	if fs.expr != "path" {
 		out += ", path"
@@ -127,6 +134,9 @@ func (s *Store) ListFiles(ctx context.Context, f FileFilter) ([]FileRecord, int,
 	if f.Search != "" {
 		where = append(where, "instr(path, ?) > 0")
 		args = append(args, f.Search)
+	}
+	if f.Locked {
+		where = append(where, "locked_at > 0")
 	}
 	_, order := resolveSort(f.Sort, f.Order, "recent")
 	return s.queryFiles(ctx, where, args, order, f.Limit, f.Offset)
@@ -309,6 +319,49 @@ func (s *Store) DeleteFileRecord(ctx context.Context, mirrorID, path string) err
 	return err
 }
 
+// SetFileLocks locks or unlocks stored files and returns the paths that are
+// not stored. A lock also drops automatic refreshes that still wait. The
+// schedule of a file is kept, so checks go on where they were once unlocked.
+func (s *Store) SetFileLocks(ctx context.Context, mirrorID string, paths []string, lock bool) (missing map[string]bool, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	query, args := `UPDATE files SET locked_at=0 WHERE mirror_id=? AND path=?`, []any{}
+	if lock { // locking twice keeps the first time
+		query = `UPDATE files SET locked_at=CASE locked_at WHEN 0 THEN ? ELSE locked_at END, check_error=''
+			WHERE mirror_id=? AND path=?`
+		args = append(args, time.Now().Unix())
+	}
+	missing = map[string]bool{}
+	for _, p := range paths {
+		res, err := tx.ExecContext(ctx, query, append(slices.Clone(args), mirrorID, p)...)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			missing[p] = true
+		} else if lock {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE mirror_id=? AND path=? AND reason='refresh'
+				AND status IN (?, ?)`, mirrorID, p, model.JobQueued, model.JobFailed); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return missing, tx.Commit()
+}
+
+// FileLocked reports whether a stored file is locked.
+func (s *Store) FileLocked(ctx context.Context, mirrorID, path string) (bool, error) {
+	var at int64
+	err := s.db.QueryRowContext(ctx, `SELECT locked_at FROM files WHERE mirror_id=? AND path=?`, mirrorID, path).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return at > 0, err
+}
+
 // MirrorUsage returns the stored bytes of one mirror.
 func (s *Store) MirrorUsage(ctx context.Context, mirrorID string) (int64, error) {
 	var n int64
@@ -317,7 +370,7 @@ func (s *Store) MirrorUsage(ctx context.Context, mirrorID string) (int64, error)
 }
 
 // EvictionCandidates returns least recently used files of the given mirrors
-// that were fetched before olderThan.
+// that were fetched before olderThan. Locked files are never candidates.
 func (s *Store) EvictionCandidates(ctx context.Context, mirrorIDs []string, olderThan time.Time, limit int) ([]FileRecord, error) {
 	if len(mirrorIDs) == 0 {
 		return nil, nil
@@ -328,7 +381,7 @@ func (s *Store) EvictionCandidates(ctx context.Context, mirrorIDs []string, olde
 	}
 	args = append(args, olderThan.Unix(), limit)
 	rows, err := s.db.QueryContext(ctx, `SELECT `+fileCols+` FROM files
-		WHERE mirror_id IN (?`+strings.Repeat(",?", len(mirrorIDs)-1)+`) AND fetched_at < ?
+		WHERE mirror_id IN (?`+strings.Repeat(",?", len(mirrorIDs)-1)+`) AND fetched_at < ? AND locked_at = 0
 		ORDER BY `+lruExpr+` ASC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -349,7 +402,7 @@ func (s *Store) EvictionCandidates(ctx context.Context, mirrorIDs []string, olde
 func (s *Store) DueChecks(ctx context.Context, now time.Time, limit int) ([]FileRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+prefixCols("f.", fileCols)+` FROM files f
 		JOIN mirrors m ON m.id = f.mirror_id
-		WHERE f.next_check_at > 0 AND f.next_check_at <= ? AND m.enabled = 1
+		WHERE f.next_check_at > 0 AND f.next_check_at <= ? AND f.locked_at = 0 AND m.enabled = 1
 		ORDER BY f.next_check_at LIMIT ?`, now.Unix(), limit)
 	if err != nil {
 		return nil, err

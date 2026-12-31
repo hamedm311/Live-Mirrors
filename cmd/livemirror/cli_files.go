@@ -32,6 +32,8 @@ func cmdFiles(g globals, c *client.Client, args []string) error {
 			return err
 		}
 		return filesPaths(g, c, "refresh", fs.Args(), *check)
+	case "lock", "unlock":
+		return filesPaths(g, c, sub, args, false)
 	case "reconcile", "scan":
 		if len(args) != 1 {
 			return errors.New("usage: files reconcile <mirror-id>")
@@ -48,7 +50,7 @@ func cmdFiles(g globals, c *client.Client, args []string) error {
 			res.Scanned, humanBytes(res.Bytes), res.Added, res.Updated, res.Removed)
 		return nil
 	}
-	return fmt.Errorf("unknown files command %q (list, rm, refresh, reconcile)", sub)
+	return fmt.Errorf("unknown files command %q (list, rm, refresh, lock, unlock, reconcile)", sub)
 }
 
 func filesList(g globals, c *client.Client, args []string) error {
@@ -56,6 +58,7 @@ func filesList(g globals, c *client.Client, args []string) error {
 	mirror := fs.String("mirror", "", "mirror id")
 	search := fs.String("q", "", "path contains")
 	sort := fs.String("sort", "recent", "recent|lru|size|hits|check|path")
+	locked := fs.Bool("locked", false, "only locked files")
 	limit := fs.Int("limit", 50, "rows")
 	offset := fs.Int("offset", 0, "skip rows")
 	if err := fs.Parse(args); err != nil {
@@ -63,6 +66,9 @@ func filesList(g globals, c *client.Client, args []string) error {
 	}
 	q := url.Values{"mirror": {*mirror}, "q": {*search}, "sort": {*sort},
 		"limit": {strconv.Itoa(*limit)}, "offset": {strconv.Itoa(*offset)}}
+	if *locked {
+		q.Set("locked", "1")
+	}
 	var res struct {
 		Total int                `json:"total"`
 		Files []store.FileRecord `json:"files"`
@@ -83,9 +89,12 @@ func filesList(g globals, c *client.Client, args []string) error {
 	w := table()
 	fmt.Fprintln(w, "MIRROR\tSIZE\tHITS\tFETCHED\tLAST ACCESS\tNEXT CHECK\tPATH\tNOTE")
 	for _, f := range res.Files {
-		fetched := f.FetchedAt
+		fetched, note := f.FetchedAt, truncate(f.CheckError, 60)
+		if f.LockedAt != nil {
+			note = "locked"
+		}
 		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n", f.MirrorID, humanBytes(f.Size), f.Hits, ts(&fetched),
-			ts(f.LastAccessAt), ts(f.NextCheckAt), f.Path, truncate(f.CheckError, 60))
+			ts(f.LastAccessAt), ts(f.NextCheckAt), f.Path, note)
 	}
 	w.Flush()
 	fmt.Printf("%d of %d files\n", len(res.Files), res.Total)
@@ -94,7 +103,7 @@ func filesList(g globals, c *client.Client, args []string) error {
 
 func filesPaths(g globals, c *client.Client, action string, args []string, checkOnly bool) error {
 	if len(args) < 2 {
-		return fmt.Errorf("usage: files %s <mirror-id> <path>...", map[string]string{"delete": "rm", "refresh": "refresh [-check]"}[action])
+		return fmt.Errorf("usage: files %s <mirror-id> <path>...", map[string]string{"delete": "rm", "refresh": "refresh [-check]", "lock": "lock", "unlock": "unlock"}[action])
 	}
 	var out []struct {
 		Path    string `json:"path"`
