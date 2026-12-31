@@ -395,9 +395,11 @@ func Render(s Settings, m model.Mirror) ([]byte, error) {
 
 // RenderAll renders every enabled mirror, plus the panel domain when one is
 // set. Disabled mirrors get no server block (their domains stop being
-// served by LiveMirror).
-func RenderAll(s Settings, mirrors []model.Mirror, panel model.PanelSite) (map[string][]byte, error) {
+// served by LiveMirror). ipMirror ("" = none) also answers requests made to an
+// IP address of the server.
+func RenderAll(s Settings, mirrors []model.Mirror, panel model.PanelSite, ipMirror string) (map[string][]byte, error) {
 	out := map[string][]byte{}
+	onIP := false
 	for _, m := range mirrors {
 		if !m.Enabled {
 			continue
@@ -406,13 +408,19 @@ func RenderAll(s Settings, mirrors []model.Mirror, panel model.PanelSite) (map[s
 		if err != nil {
 			return nil, err
 		}
+		if m.ID == ipMirror {
+			if b, err = AnswerIP(b); err != nil {
+				return nil, fmt.Errorf("mirror %s: %w", m.ID, err)
+			}
+			onIP = true
+		}
 		out[FileName(m.ID)] = b
 	}
 	if panel.Domain != "" {
 		if id := DomainOwner(mirrors, panel.Domain); id != "" {
 			return nil, fmt.Errorf("domain %s is used both by the panel and by mirror %s", panel.Domain, id)
 		}
-		b, err := RenderPanel(s, panel)
+		b, err := RenderPanel(s, panel, onIP)
 		if err != nil {
 			return nil, err
 		}

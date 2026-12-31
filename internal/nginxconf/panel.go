@@ -24,6 +24,7 @@ type panelData struct {
 	ListenHTTP  []string
 	ListenHTTPS []string
 	TLS         bool
+	NoIP        bool // a mirror answers on the IP, never the panel
 }
 
 var panelTmpl = template.Must(template.New("panel").Parse(`# Managed by LiveMirror. DO NOT EDIT: regenerated from the LiveMirror database.
@@ -75,6 +76,14 @@ server {
 
     add_header Strict-Transport-Security "max-age=31536000" always;
     client_max_body_size 1m;
+{{- if .NoIP}}
+
+    # Requests to the IP address belong to a mirror. They only end up here
+    # when that mirror has no certificate and so no HTTPS.
+    if ($host ~ "^([0-9.]+|\[.*\])$") {
+        return 404;
+    }
+{{- end}}
 
     location / {
         proxy_pass http://unix:{{.Socket}};
@@ -93,8 +102,9 @@ server {
 {{- end}}
 `))
 
-// RenderPanel produces the server blocks of the panel domain.
-func RenderPanel(s Settings, p model.PanelSite) ([]byte, error) {
+// RenderPanel produces the server blocks of the panel domain. With noIP they
+// do not show the panel to requests made to an IP address.
+func RenderPanel(s Settings, p model.PanelSite, noIP bool) ([]byte, error) {
 	if err := s.validate(); err != nil {
 		return nil, err
 	}
@@ -115,6 +125,7 @@ func RenderPanel(s Settings, p model.PanelSite) ([]byte, error) {
 		ErrorLog:    filepath.Join(s.LogDir, "livemirror-panel.error.log"),
 		ListenHTTP:  s.ListenHTTP,
 		ListenHTTPS: s.ListenHTTPS,
+		NoIP:        noIP,
 		TLS:         p.TLSCert != "" && len(s.ListenHTTPS) > 0,
 	}
 	var buf bytes.Buffer

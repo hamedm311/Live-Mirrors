@@ -68,6 +68,10 @@ func newEnv(t *testing.T, mut func(*Config)) *env {
 	return &env{t: t, s: s, st: st, h: s.Handler(), ip: "192.0.2.10", jar: map[string]string{}}
 }
 
+type jsonRaw string
+
+func (j jsonRaw) MarshalJSON() ([]byte, error) { return []byte(j), nil }
+
 type reqOpt struct {
 	csrf   bool
 	origin string

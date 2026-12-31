@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"runtime"
 	"strconv"
@@ -77,7 +78,10 @@ type Server struct {
 	assets  string // content hash of the embedded assets, for cache busting
 	started time.Time
 
-	allow    []*net.IPNet
+	allowConfig []netip.Prefix // panel.allow of the config file
+	allow       atomic.Pointer[allowList]
+	allowMu     sync.Mutex // serializes changes
+
 	apiMux   http.Handler
 	limiter  *loginLimiter
 	lastTOTP atomic.Uint64 // last accepted TOTP step (replay protection)
@@ -90,19 +94,8 @@ func New(cfg Config, st *store.Store, apiSrv *api.Server, q *queue.Manager, ring
 	log *slog.Logger, version string) (*Server, error) {
 	s := &Server{cfg: cfg, st: st, api: apiSrv, q: q, ring: ring, log: log, version: version, assets: assetHash(),
 		started: time.Now(), limiter: newLoginLimiter(), secure: cfg.TLS != "off"}
-	for _, a := range cfg.Allow {
-		if !strings.Contains(a, "/") {
-			if strings.Contains(a, ":") {
-				a += "/128"
-			} else {
-				a += "/32"
-			}
-		}
-		_, n, err := net.ParseCIDR(a)
-		if err != nil {
-			return nil, fmt.Errorf("panel.allow: %w", err)
-		}
-		s.allow = append(s.allow, n)
+	if err := s.loadAllow(context.Background()); err != nil {
+		return nil, err
 	}
 	mux := http.NewServeMux()
 	apiSrv.Register(mux)
@@ -228,6 +221,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/logs", s.authed(s.logs))
 	mux.HandleFunc("GET /api/v1/audit", s.authed(s.audit))
 	mux.HandleFunc("GET /api/v1/system", s.authed(s.system))
+	mux.HandleFunc("GET /api/v1/panel/allow", s.authed(s.getAllow))
+	mux.HandleFunc("POST /api/v1/panel/allow", s.authed(s.audited(s.changeAllow(false))))
 
 	// Everything else of the admin API, behind authentication + audit.
 	mux.Handle("/api/v1/", s.authed(s.audited(s.apiMux.ServeHTTP)))
@@ -274,22 +269,6 @@ func clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
-}
-
-func (s *Server) ipFilter(next http.Handler) http.Handler {
-	if len(s.allow) == 0 {
-		return next
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := net.ParseIP(clientIP(r))
-		for _, n := range s.allow {
-			if ip != nil && n.Contains(ip) {
-				next.ServeHTTP(w, r)
-				return
-			}
-		}
-		http.Error(w, "forbidden", http.StatusForbidden)
-	})
 }
 
 // ---------------------------------------------------------------- static
@@ -931,15 +910,18 @@ func (s *Server) system(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------- CLI routes
 
 // RegisterAdmin adds the routes the CLI uses over the local admin socket
-// (root only): set the admin account, disable 2FA, revoke sessions.
+// (root only): set the admin account, disable 2FA, revoke sessions, choose the
+// addresses that may open the panel.
 func (s *Server) RegisterAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/panel/status", func(w http.ResponseWriter, r *http.Request) {
 		user, hash, totp, _ := s.credentials(r.Context())
 		sessions, _ := s.st.ListSessions(r.Context())
 		writeJSON(w, http.StatusOK, map[string]any{"configured": hash != "", "user": user, "totp_enabled": totp != "",
 			"urls": s.URLs(), "tls": s.cfg.TLS, "sessions": len(sessions), "cert_sha256": fingerprint(s.certFile),
-			"domain": s.site().Domain})
+			"domain": s.site().Domain, "restricted": s.allowView(r).Active})
 	})
+	mux.HandleFunc("GET /api/v1/panel/allow", s.getAllow)
+	mux.HandleFunc("POST /api/v1/panel/allow", s.audited(s.changeAllow(true)))
 	mux.HandleFunc("POST /api/v1/panel/admin", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Username string `json:"username"`

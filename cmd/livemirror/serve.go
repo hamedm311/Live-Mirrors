@@ -187,7 +187,9 @@ func cmdServe(g globals, args []string) error {
 		log.Error("list mirrors", "err", err)
 	} else if site, err := st.PanelSite(ctx); err != nil {
 		log.Error("read panel domain", "err", err)
-	} else if files, err := nginxconf.RenderAll(ngx, mirrors, site); err != nil {
+	} else if ipMirror, err := st.IPMirror(ctx); err != nil {
+		log.Error("read the mirror of the server's IP", "err", err)
+	} else if files, err := nginxconf.RenderAll(ngx, mirrors, site, ipMirror); err != nil {
 		log.Error("render nginx config", "err", err)
 	} else if res, err := applier.Apply(ctx, files, false); err != nil {
 		log.Error("startup nginx sync failed", "err", err)
@@ -244,7 +246,6 @@ func cmdServe(g globals, args []string) error {
 			"evict_min_age":  cfg.Disk.EvictMinAge.String(),
 			"nginx_sites":    cfg.Nginx.SitesDir,
 			"notify_socket":  cfg.NotifySocket,
-			"panel_allow":    cfg.Panel.Allow,
 			"session_ttl":    cfg.Panel.SessionTTL.String(),
 			"idle_timeout":   cfg.Panel.IdleTimeout.String(),
 			"revalidate_wks": cfg.Queue.RevalidateWorkers,

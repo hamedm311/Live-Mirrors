@@ -207,6 +207,19 @@ func (s *Store) SetPanelSite(ctx context.Context, p model.PanelSite) error {
 	return s.SetSetting(ctx, keyPanelSite, string(b))
 }
 
+const keyIPMirror = "ip_mirror"
+
+// IPMirror returns the ID of the mirror that answers requests made to an IP
+// address of this server, or "".
+func (s *Store) IPMirror(ctx context.Context) (string, error) {
+	id, _, err := s.GetSetting(ctx, keyIPMirror)
+	return id, err
+}
+
+func (s *Store) SetIPMirror(ctx context.Context, id string) error {
+	return s.SetSetting(ctx, keyIPMirror, id)
+}
+
 const keyCheckRules = "check_rules"
 
 // CheckRules returns the server's rules for how often files are re-checked.

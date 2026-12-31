@@ -100,7 +100,9 @@ func (s *Server) testNginxConfig(ctx context.Context, m model.Mirror, text strin
 		return nil, http.StatusInternalServerError, err
 	}
 	name := nginxconf.FileName(m.ID)
-	files[name] = []byte(text)
+	if files[name], err = s.withIPNames(ctx, m.ID, []byte(text)); err != nil {
+		return nil, http.StatusBadRequest, err
+	}
 	// The test must finish and be undone even if the browser goes away.
 	out, err := s.Applier.Check(context.WithoutCancel(ctx), files)
 	if err != nil {

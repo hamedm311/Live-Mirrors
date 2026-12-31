@@ -71,6 +71,32 @@ func Effective(s Settings, m model.Mirror) ([]byte, error) {
 	return Render(s, m)
 }
 
+// ipNames match a Host that is an IP address. As names they only win over other
+// sites' default servers, never over a site that names the address itself.
+const ipNames = ` "~^[0-9.]+$" "~^\[[0-9a-f:.]+\]$"`
+
+// AnswerIP makes the server blocks of conf also answer requests made to an IP
+// address of the server. The names go last: the first one identifies the
+// mirror in the request log.
+func AnswerIP(conf []byte) ([]byte, error) {
+	tree, err := parseConf(string(conf))
+	if err != nil {
+		return nil, err
+	}
+	var out []byte
+	done := 0
+	for _, srv := range tree {
+		for _, d := range srv.children {
+			if srv.name == "server" && d.name == "server_name" && !d.block {
+				out = append(append(out, conf[done:d.end]...), ipNames...)
+				done = d.end
+				break
+			}
+		}
+	}
+	return append(out, conf[done:]...), nil
+}
+
 // ------------------------------------------------------------------ parser
 
 type directive struct {
@@ -78,6 +104,7 @@ type directive struct {
 	args     []string
 	line     int
 	block    bool
+	end      int // offset of the ";" or "{" after the words
 	children []directive
 }
 
@@ -127,7 +154,7 @@ func (p *confParser) block(depth, openLine int) ([]directive, error) {
 			}
 			return out, nil
 		}
-		d := directive{name: words[0], args: words[1:], line: line, block: end == endOpen}
+		d := directive{name: words[0], args: words[1:], line: line, block: end == endOpen, end: p.pos - 1}
 		if d.block {
 			if d.children, err = p.block(depth+1, line); err != nil {
 				return nil, err

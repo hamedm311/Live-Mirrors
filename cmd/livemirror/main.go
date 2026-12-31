@@ -38,6 +38,7 @@ Mirrors:
   mirror set  <id> [-domain ..] [-origin ..] [-root ..] [mirror flags] [-enable | -disable]
   mirror rm   <id>              remove the mirror (files on disk are kept)
   mirror cert <id> [issue]      show / issue a Let's Encrypt certificate (enables HTTPS)
+  mirror ip [<id> | -none]      the mirror that opens on http://SERVER-IP/
 
   mirror flags:
     -concurrency N              parallel downloads (default 2)
@@ -94,6 +95,10 @@ Web panel:
   panel passwd [-user NAME] [-stdin]   set the admin username/password
   panel totp-disable            turn off two-factor login (lost phone)
   panel logout-all              sign out every panel session
+  panel allow                   addresses that may open the panel (none listed = everyone)
+  panel allow [-note TEXT] IP|CIDR...   allow addresses; all others are refused from then on
+  panel allow rm IP|CIDR...     take addresses off the list
+  panel allow clear             open the panel to everyone again
   panel domain [DOMAIN [-force] | -remove]   serve the panel on https://DOMAIN/ (Let's Encrypt)
 
 Monitoring and alerts:

@@ -90,10 +90,13 @@ func cmdPanel(g globals, c *client.Client, args []string) error {
 		fmt.Printf("%d sessions signed out\n", res.Revoked)
 		return nil
 
+	case "allow":
+		return cmdPanelAllow(g, c, args[1:])
+
 	case "domain":
 		return cmdPanelDomain(g, c, args[1:])
 	}
-	return fmt.Errorf("unknown panel command %q (status, passwd, totp-disable, logout-all, domain)", args[0])
+	return fmt.Errorf("unknown panel command %q (status, passwd, totp-disable, logout-all, allow, domain)", args[0])
 }
 
 // cmdPanelDomain shows, sets (with a Let's Encrypt certificate) or removes

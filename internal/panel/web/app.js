@@ -270,7 +270,12 @@ const ERR_FA = [
   [/^nginx (\w+) failed, previous configuration restored$/, 'آزمون/بارگذاری nginx ناموفق بود و پیکربندی قبلی بازگردانده شد'],
   [/^the custom nginx configuration of this mirror does not fit/, 'پیکربندی nginx سفارشی این میرور با تنظیمات جدید نمی‌خواند؛ اول آن را ویرایش کنید یا به پیکربندی خودکار برگردانید'],
   [/^certbot failed/, 'صدور گواهی با certbot ناموفق بود'],
-  [/^forbidden$/, 'دسترسی از این نشانی مجاز نیست'],
+  [/^forbidden(?:: (\S+) is not allowed)?/, (m) => m[1] ? `IP شما (${ltr(m[1])}) اجازهٔ باز کردن پنل را ندارد. روی سرور اجرا کنید: ${ltr('sudo livemirror panel allow ' + m[1])}` : 'دسترسی از این نشانی مجاز نیست'],
+  [/^this would lock you out: your own address (\S+)/, (m) => `با این تغییر دسترسی خودتان قطع می‌شود؛ IP شما (${ltr(m[1])}) در فهرست نیست`],
+  [/^invalid IP (?:address|range) "(.*)"/, (m) => `${ltr(m[1])} یک IP یا رنج درست نیست؛ نمونه: ${ltr('203.0.113.7')} یا ${ltr('203.0.113.0/24')}`],
+  [/covers every address/, 'این رنج همهٔ IPها را در بر می‌گیرد؛ برای باز کردن پنل روی همه، فهرست را خالی کنید'],
+  [/^the note must be one line/, 'توضیح باید یک خط و حداکثر 80 نویسه باشد'],
+  [/^mirror \S+ is disabled$/, 'این میرور غیرفعال است؛ اول آن را فعال کنید'],
   [/^the file is not UTF-8 text$/, 'این فایل متنی (UTF-8) نیست و در پنل ویرایش نمی‌شود'],
   [/^the file is larger than (\d+) KiB/, (m) => `فایل بزرگ‌تر از ${ltr(m[1] + ' KiB')} است و در پنل ویرایش نمی‌شود`],
   [/^the file changed since it was opened$/, 'این فایل بعد از باز شدن در ویرایشگر عوض شده است'],
@@ -4656,7 +4661,6 @@ async function pageSettings(ctx) {
     ['مدت فعالیت', fmtSeconds(sys.uptime_seconds)], ['حافظه', fmtBytes(sys.memory_bytes)], ['goroutine', fmtNum(sys.goroutines)],
     ['نشانی پنل', (sys.panel_urls || []).join('  ')], ['TLS پنل', sys.panel_tls],
     ['اثر انگشت گواهی پنل (SHA-256)', sys.panel_cert_sha256],
-    ['دسترسی مجاز به پنل', (sys.panel_allow || []).join(' ') || 'همه'],
     ['اعتبار نشست / بیکاری', `${sys.session_ttl || '—'} / ${sys.idle_timeout || '—'}`],
     ['تعداد دانلودگر', sys.workers], ['دانلودگر بازبینی', sys.revalidate_wks], ['حداکثر تلاش', sys.max_attempts],
     ['کش منفی', sys.negative_ttl], ['پهنای باند کل', sys.max_bandwidth ? fmtRate(sys.max_bandwidth) : 'نامحدود'],
@@ -4673,6 +4677,8 @@ async function pageSettings(ctx) {
       section('رمز عبور', { sub: 'با تغییر رمز، نشست‌های دیگر خارج می‌شوند' }, pwForm),
       section('ورود دومرحله‌ای', { sub: 'کد یک‌بارمصرف از برنامهٔ احراز هویت (TOTP)' }, totpBox),
       section('نشست‌های فعال', { flush: true, sub: 'دستگاه‌هایی که اکنون وارد پنل هستند', actions: othersBtn }, sessBox),
+      allowCard(ctx),
+      ipMirrorCard(ctx),
       backupCard(ctx),
       section('سیستم', { sub: 'از فایل پیکربندی سرویس خوانده می‌شود' }, sysBox)));
   loadSessions();
@@ -4686,6 +4692,91 @@ function goDurFa(d) {
   if (mins % 1440 === 0) return mins === 1440 ? 'روز' : `${fmtNum(mins / 1440)} روز`;
   if (mins % 60 === 0) return `${fmtNum(mins / 60)} ساعت`;
   return `${fmtNum(mins)} دقیقه`;
+}
+
+// allowCard manages the addresses that may open the panel.
+function allowCard(ctx) {
+  const box = h('div', { class: 'stack' }, h('span', { class: 'spinner' }));
+  const PATH = '/panel/allow';
+  const one = (ip) => h('span', { class: 'ltr mono' }, ip);
+  const ask = (title, text, ips, ok, danger) => confirmDialog({ title, ok, danger,
+    body: [h('p', null, text), ips.length > 0 && h('p', null, ips.map(ip => h('span', { class: 'chip' }, ip + ' ')))] });
+  const render = (v) => {
+    if (!ctx.alive) return;
+    const ip = h('input', { class: 'input ltr', required: true, placeholder: '203.0.113.7', spellcheck: 'false', autocomplete: 'off', inputmode: 'url' });
+    const note = h('input', { class: 'input', maxlength: 80, placeholder: 'مثلاً دفتر' });
+    // Persian and Arabic digits typed by habit.
+    const value = () => ip.value.trim().replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+    const send = async (body) => { render(await POST(PATH, body)); };
+    const addBtn = btn('افزودن', { kind: 'primary', icon: 'plus', type: 'submit' });
+    const add = async (entry) => {
+      if (!v.active && !await ask('محدود کردن پنل', 'از این لحظه پنل فقط از این IPها باز می‌شود و بقیه رد می‌شوند:',
+        entry.ip === v.your_ip ? [entry.ip] : [entry.ip, v.your_ip], 'محدود شود')) return;
+      await busy(addBtn, async () => {
+        const list = [entry];
+        try {
+          try { await send({ add: list }); } catch (e) {
+            // The range did not cover this browser: keep it on the list as confirmed above.
+            if (v.active || !/lock you out/.test(e.message)) throw e;
+            await send({ add: [...list, { ip: v.your_ip, note: 'IP من' }] });
+          }
+          toast(v.active ? 'به فهرست اضافه شد' : 'پنل محدود شد');
+        } catch (e) { showError(e); }
+      });
+    };
+    const remove = async (e) => {
+      const last = v.entries.length === 1 && !v.config.length;
+      if (!await ask(last ? 'برداشتن محدودیت' : 'حذف از فهرست', last ? 'این آخرین IP فهرست است. با حذف آن، پنل دوباره از هر IP باز می‌شود.' : 'این IP دیگر نمی‌تواند پنل را باز کند:',
+        last ? [] : [e.ip], last ? 'برای همه باز شود' : 'حذف شود', true)) return;
+      try { await send({ remove: [e.ip] }); toast(last ? 'پنل از هر IP باز می‌شود' : 'از فهرست حذف شد'); } catch (err) { showError(err); }
+    };
+    const rows = [...v.entries.map(e => h('tr', null, h('td', null, one(e.ip)), h('td', null, e.note || h('span', { class: 'faint' }, '—')),
+      h('td', null, timeEl(e.added_at)),
+      h('td', { class: 'actions' }, btn('', { icon: 'trash', size: 'sm', kind: 'ghost', title: 'حذف ' + e.ip, onclick: () => remove(e) })))),
+    ...v.config.map(c => h('tr', null, h('td', null, one(c)), h('td', { class: 'faint' }, 'از فایل پیکربندی سرویس'), h('td'), h('td')))];
+    replace(box,
+      h('div', { class: ['alert', v.active ? 'good' : 'warn'] }, v.active ? 'پنل فقط از IPهای این فهرست باز می‌شود' : 'پنل از هر IP باز می‌شود. با افزودن اولین IP، بقیه رد می‌شوند.'),
+      rows.length > 0 && table([{ label: 'IP یا رنج' }, { label: 'توضیح' }, { label: 'افزوده‌شده' }, { label: '' }], rows),
+      h('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); add({ ip: value(), note: note.value.trim() }); } },
+        h('div', { class: 'form-grid' },
+          field('IP یا رنج', ip, ['IP شما الان ', one(v.your_ip), ' است']),
+          field('توضیح (اختیاری)', note)),
+        h('div', { class: 'form-actions' }, addBtn,
+          !v.covered && btn('گذاشتن IP من', { onclick: () => { ip.value = v.your_ip; if (!note.value) note.value = 'IP من'; note.focus(); } }))),
+      h('p', { class: 'faint small', css: { margin: 0 } }, 'اگر IP شما عوض شد و پنل باز نشد، روی سرور اجرا کنید: ', h('code', { class: 'ltr' }, 'sudo livemirror panel allow IP')));
+  };
+  GET(PATH).then(render).catch((e) => replace(box, h('div', { class: 'alert bad' }, translateError(e.message) || e.message)));
+  return section('محدودیت IP پنل', { sub: 'چه IPهایی می‌توانند پنل مدیریت را باز کنند. روی خود میرورها اثری ندارد' }, box);
+}
+
+// ipMirrorCard chooses the mirror that opens on the server's bare IP.
+function ipMirrorCard(ctx) {
+  const box = h('div', { class: 'stack' }, h('span', { class: 'spinner' }));
+  const render = (v, mirrors) => {
+    if (!ctx.alive) return;
+    const sel = h('select', { class: 'input', onchange: () => { save.disabled = sel.value === v.mirror; } },
+      h('option', { value: '', selected: !v.mirror }, 'هیچ‌کدام (nginx خودش یک سایت را انتخاب می‌کند)'),
+      mirrors.filter(m => m.enabled || m.id === v.mirror).map(m => h('option', { value: m.id, selected: m.id === v.mirror }, `${m.id} (${m.domains[0]})`)));
+    const save = btn('ذخیره', { kind: 'primary', icon: 'check', type: 'submit', disabled: true });
+    replace(box,
+      v.mirror && !v.active && h('div', { class: 'alert warn' }, 'میرور انتخاب‌شده غیرفعال است و تا فعال شدنش روی IP باز نمی‌شود'),
+      h('form', { class: 'stack', onsubmit: (e) => {
+        e.preventDefault();
+        busy(save, async () => {
+          try {
+            const next = await api('PUT', '/ip-mirror', { mirror: sel.value });
+            toast(next.mirror ? 'ذخیره شد' : 'انتخاب برداشته شد', { detail: next.mirror ? `از حالا IP سرور ${ltr(next.mirror)} را باز می‌کند` : null });
+            render(next, mirrors);
+          } catch (err) { showError(err); }
+        }).then(() => { save.disabled = sel.value === v.mirror; });
+      } },
+      field('میرور', sel, !v.active ? null : v.https ? 'با http و https باز می‌شود. روی https مرورگر هشدار گواهی می‌دهد، چون گواهی برای دامنه است نه IP'
+        : 'این میرور گواهی ندارد و روی IP فقط با http باز می‌شود'),
+      h('div', { class: 'form-actions' }, save)));
+  };
+  Promise.all([GET('/ip-mirror'), GET('/mirrors')]).then(([v, m]) => render(v, m))
+    .catch((e) => replace(box, h('div', { class: 'alert bad' }, translateError(e.message) || e.message)));
+  return section('باز شدن IP سرور', { sub: 'وقتی کسی به‌جای دامنه، IP این سرور را باز کند کدام میرور بیاید. پنل روی دامنه و پورت خودش می‌ماند' }, box);
 }
 
 function backupCard(ctx) {

@@ -687,6 +687,7 @@ func (d *doctor) checkPanel() {
 		Configured  bool     `json:"configured"`
 		TOTPEnabled bool     `json:"totp_enabled"`
 		URLs        []string `json:"urls"`
+		Restricted  bool     `json:"restricted"`
 	}
 	if err := d.c.Do(ctx(), http.MethodGet, "/api/v1/panel/status", nil, &st, nil); err != nil {
 		return
@@ -699,8 +700,8 @@ func (d *doctor) checkPanel() {
 	default:
 		d.ok("panel", "admin account with two-factor login")
 	}
-	if len(d.cfg.Panel.Allow) == 0 && d.cfg.Panel.Listen != "" {
-		d.info("panel", "reachable from any address (%s); consider panel.allow or a firewall rule", strings.Join(st.URLs, " "))
+	if !st.Restricted && d.cfg.Panel.Listen != "" {
+		d.info("panel", "reachable from any address (%s); restrict it with: livemirror panel allow IP", strings.Join(st.URLs, " "))
 	}
 	if _, err := os.Stat("/root/livemirror-panel-credentials.txt"); err == nil {
 		d.warn("panel", "change the password in the panel, then rm /root/livemirror-panel-credentials.txt",

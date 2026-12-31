@@ -124,6 +124,9 @@ func cmdMirror(g globals, c *client.Client, args []string) error {
 		}
 		return mirrorAddOrSet(g, c, args[1], args[2:])
 
+	case "ip":
+		return cmdMirrorIP(g, c, args[1:])
+
 	case "cert", "certificate":
 		return cmdMirrorCert(g, c, args[1:])
 

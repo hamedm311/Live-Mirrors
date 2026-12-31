@@ -114,6 +114,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/mirrors/{id}/origin-auth", s.getOriginAuth)
 	mux.HandleFunc("PUT /api/v1/mirrors/{id}/origin-auth", s.own(s.setOriginAuth))
 	mux.HandleFunc("DELETE /api/v1/mirrors/{id}/origin-auth", s.own(s.deleteOriginAuth))
+	mux.HandleFunc("GET /api/v1/ip-mirror", s.getIPMirror)
+	mux.HandleFunc("PUT /api/v1/ip-mirror", s.setIPMirror)
 	mux.HandleFunc("GET /api/v1/panel/domain", s.getPanelDomain)
 	mux.HandleFunc("PUT /api/v1/panel/domain", s.setPanelDomain)
 	mux.HandleFunc("DELETE /api/v1/panel/domain", s.deletePanelDomain)
@@ -454,18 +456,26 @@ func (s *Server) deleteMirror(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, statusFor(err), err)
 		return
 	}
+	if ip, err := s.Store.IPMirror(ctx); err == nil && ip == id { // not for a later mirror of the same name
+		_ = s.Store.SetIPMirror(ctx, "")
+	}
 	_ = s.Queue.ReloadMirrors(ctx)
 	s.Log.Info("mirror deleted (files on disk were kept)", "mirror", id)
 	writeJSON(w, http.StatusOK, mutationResult{Nginx: res})
 }
 
-// renderAll renders the mirrors plus the panel domain stored in the database.
+// renderAll renders the mirrors plus the panel domain and the IP mirror stored
+// in the database.
 func (s *Server) renderAll(ctx context.Context, mirrors []model.Mirror) (map[string][]byte, error) {
 	p, err := s.Store.PanelSite(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return nginxconf.RenderAll(s.Nginx, mirrors, p)
+	ip, err := s.Store.IPMirror(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return nginxconf.RenderAll(s.Nginx, mirrors, p, ip)
 }
 
 func (s *Server) applyMirrors(ctx context.Context, mirrors []model.Mirror) (*nginxconf.ApplyResult, error) {
@@ -542,6 +552,9 @@ func (s *Server) previewNginx(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b, err := nginxconf.Effective(s.Nginx, m)
+	if err == nil {
+		b, err = s.withIPNames(r.Context(), m.ID, b)
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
