@@ -31,14 +31,19 @@ func (m *Manager) SetLocks(ctx context.Context, mirrorID string, paths []string,
 	for _, p := range paths {
 		set[p] = !missing[p]
 	}
+	m.stopRefreshes(mirrorID, set)
+	return missing, nil
+}
+
+// stopRefreshes cancels the automatic refreshes of just locked files that run.
+func (m *Manager) stopRefreshes(mirrorID string, paths map[string]bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, a := range m.active {
-		if a.job.MirrorID == mirrorID && a.job.Reason == ReasonRefresh && set[a.job.Path] {
+		if a.job.MirrorID == mirrorID && a.job.Reason == ReasonRefresh && paths[a.job.Path] {
 			a.cancel(errLocked)
 		}
 	}
-	return missing, nil
 }
 
 // isLocked treats a failed lookup as locked: nothing automatic may touch a

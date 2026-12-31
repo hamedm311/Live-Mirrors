@@ -692,12 +692,12 @@ dialog.palette { margin-top: 12vh; width: min(600px, calc(100vw - 32px)); }
 .toast .detail { display: block; color: #a9b8b5; font-size: 13px; unicode-bidi: plaintext; margin-top: 4px; overflow-wrap: anywhere; }
 
 /* ---------------------------------------------------------------- code */
-pre.code { direction: ltr; text-align: left; margin: 0; padding: 12px 16px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border); font-family: var(--mono); font-size: 12px; line-height: 1.7; overflow: auto; white-space: pre; max-height: 60vh; }
+pre.code { direction: ltr; text-align: left; margin: 0; padding: 12px 16px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border); font-family: var(--mono); font-size: 12px; line-height: 1.7; font-variant-ligatures: none; overflow: auto; white-space: pre; max-height: 60vh; }
 pre.code.wrap { white-space: pre-wrap; word-break: break-word; }
 .editor-shell { border-radius: var(--radius); overflow: hidden; border: 1px solid var(--border-strong); background: #0b1413; }
 .editor-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 48px; padding: 8px 16px; border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 12px; color: var(--text-3); }
 .code-editor { display: flex; direction: ltr; height: max(380px, calc(100vh - 430px)); overflow: hidden; }
-.code-nums, .code-area { font-family: var(--mono); font-size: 13px; line-height: 21px; padding: 14px 0; margin: 0; }
+.code-nums, .code-area { font-family: var(--mono); font-size: 13px; line-height: 21px; font-variant-ligatures: none; padding: 14px 0; margin: 0; }
 .code-nums { flex: none; min-width: 52px; overflow: hidden; text-align: right; color: #758883; user-select: none; }
 .code-nums > div { padding: 0 14px 0 8px; height: 21px; }
 .code-nums > div:last-child { margin-bottom: 40px; } /* room for the textarea's scrollbar */

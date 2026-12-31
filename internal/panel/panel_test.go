@@ -295,6 +295,9 @@ func TestAuditHidesPasswords(t *testing.T) {
 			t.Errorf("%s was logged as %s", body, got)
 		}
 	}
+	if got := redactSecrets([]byte(`{"path":"/a.repo","content":"key=S3cret\nx"}`)); strings.Contains(got, "S3cret") || !strings.Contains(got, "/a.repo") {
+		t.Errorf("edited file in the audit log: %s", got)
+	}
 	if got := redactSecrets([]byte(`{"password":13579}`)); strings.Contains(got, "13579") {
 		t.Errorf("a number was logged as %s", got)
 	}

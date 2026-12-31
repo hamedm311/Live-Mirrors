@@ -214,6 +214,9 @@ var migrations = [][]string{
 		`ALTER TABLE files ADD COLUMN locked_at INTEGER NOT NULL DEFAULT 0`,
 		`CREATE INDEX files_locked ON files (mirror_id, path) WHERE locked_at > 0`,
 	},
+	{ // 11: files an admin edited
+		`ALTER TABLE files ADD COLUMN edited_at INTEGER NOT NULL DEFAULT 0`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -639,7 +642,8 @@ func putFile(ctx context.Context, db execer, mirrorID, path string, meta FileMet
 		ON CONFLICT (mirror_id, path) DO UPDATE SET size=excluded.size, etag=excluded.etag,
 		last_modified=excluded.last_modified, content_type=excluded.content_type,
 		sha256=excluded.sha256, fetched_at=excluded.fetched_at, checked_at=excluded.checked_at,
-		next_check_at=excluded.next_check_at, check_error=''`,
+		next_check_at=excluded.next_check_at, check_error='',
+		edited_at=CASE excluded.sha256 WHEN '' THEN edited_at ELSE 0 END`, // no sum: found on disk, not downloaded
 		mirrorID, path, meta.Size, meta.ETag, unix(meta.LastModified), meta.ContentType,
 		meta.SHA256, now, now, now, unix(meta.NextCheck))
 	return err

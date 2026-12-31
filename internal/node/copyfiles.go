@@ -202,7 +202,8 @@ func (m *Manager) missingFiles(ctx context.Context, c *client, j *copyJob) ([]co
 					return nil, err
 				}
 				for _, i := range want {
-					if mir.Policy(files[i].Path).NoStore {
+					// An edit belongs to this server, like the lock that keeps it.
+					if mir.Policy(files[i].Path).NoStore || files[i].EditedAt != nil {
 						continue
 					}
 					it := copyItem{mirror: mir.ID, root: mir.Root, info: infos[i], used: files[i].FetchedAt}

@@ -30,21 +30,24 @@ type FileRecord struct {
 	// LockedAt is set while an admin keeps this version: nothing automatic
 	// checks, replaces or deletes the file, so there is no next check either.
 	LockedAt *time.Time `json:"locked_at,omitempty"`
+	// EditedAt is set while the content is an admin's edit instead of what
+	// the origin delivered.
+	EditedAt *time.Time `json:"edited_at,omitempty"`
 }
 
 const fileCols = `mirror_id, path, size, etag, last_modified, content_type, sha256, fetched_at,
-	last_access_at, hits, checked_at, next_check_at, check_error, locked_at`
+	last_access_at, hits, checked_at, next_check_at, check_error, locked_at, edited_at`
 
 // lruExpr must match the files_lru index expression.
 const lruExpr = `MAX(last_access_at, fetched_at)`
 
 func scanFile(sc scanner) (FileRecord, error) {
 	var f FileRecord
-	var lm, fetched, access, checked, next, locked int64
+	var lm, fetched, access, checked, next, locked, edited int64
 	err := sc.Scan(&f.MirrorID, &f.Path, &f.Size, &f.ETag, &lm, &f.ContentType, &f.SHA256, &fetched,
-		&access, &f.Hits, &checked, &next, &f.CheckError, &locked)
+		&access, &f.Hits, &checked, &next, &f.CheckError, &locked, &edited)
 	f.LastModified, f.FetchedAt, f.LastAccessAt = ptrUnix(lm), fromUnix(fetched), ptrUnix(access)
-	f.CheckedAt, f.LockedAt = ptrUnix(checked), ptrUnix(locked)
+	f.CheckedAt, f.LockedAt, f.EditedAt = ptrUnix(checked), ptrUnix(locked), ptrUnix(edited)
 	if locked == 0 {
 		f.NextCheckAt = ptrUnix(next)
 	}
@@ -350,6 +353,36 @@ func (s *Store) SetFileLocks(ctx context.Context, mirrorID string, paths []strin
 		}
 	}
 	return missing, tx.Commit()
+}
+
+// SaveEdit records that an admin replaced the content of a stored file, and
+// locks the file. Downloads of it that still wait are dropped: they were asked
+// for before the edit. place puts the new content in its place; when it fails,
+// nothing is recorded.
+func (s *Store) SaveEdit(ctx context.Context, mirrorID, path string, size int64, sha256 string, at time.Time, place func() error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := at.Unix()
+	res, err := tx.ExecContext(ctx, `UPDATE files SET size=?, etag='', last_modified=?, sha256=?, check_error='', edited_at=?,
+		locked_at=CASE locked_at WHEN 0 THEN ? ELSE locked_at END WHERE mirror_id=? AND path=?`,
+		size, now, sha256, now, now, mirrorID, path)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE mirror_id=? AND path=?
+		AND (status=? OR status=? AND reason='refresh')`, mirrorID, path, model.JobQueued, model.JobFailed); err != nil {
+		return err
+	}
+	if err := place(); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // FileLocked reports whether a stored file is locked.

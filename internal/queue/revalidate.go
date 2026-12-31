@@ -94,6 +94,9 @@ func (m *Manager) checkFile(ctx context.Context, f store.FileRecord) {
 	if f.LastModified != nil {
 		k.LastModified = *f.LastModified
 	}
+	if f.EditedAt != nil {
+		k = fetcher.Known{Size: -1} // the origin never had this content
+	}
 	url, err := m.fetchURL(mir, f.Path) // inserts the origin-auth token when needed
 	if err != nil {
 		_ = m.st.RecordCheck(ctx, f.MirrorID, f.Path, now, now.Add(min(pol.Revalidate, 30*time.Minute)), err.Error())
@@ -105,6 +108,9 @@ func (m *Manager) checkFile(ctx context.Context, f store.FileRecord) {
 	}
 	if ctx.Err() != nil {
 		return
+	}
+	if err == nil && !res.Gone && f.EditedAt != nil {
+		res.Changed = true // edited and unlocked again: back to the origin's version
 	}
 	if cur, ok := m.mirror(f.MirrorID); ok { // the rules may have changed meanwhile
 		pol = cur.Policy(f.Path)

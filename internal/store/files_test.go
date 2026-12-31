@@ -139,7 +139,7 @@ func TestKeptGoneFilesAreDue(t *testing.T) {
 	}
 	// Back to schema 8.
 	for _, q := range []string{`DELETE FROM schema_migrations WHERE version > 8`, `DROP INDEX files_locked`,
-		`ALTER TABLE files DROP COLUMN locked_at`} {
+		`ALTER TABLE files DROP COLUMN locked_at`, `ALTER TABLE files DROP COLUMN edited_at`} {
 		if _, err := s.db.Exec(q); err != nil {
 			t.Fatal(err)
 		}

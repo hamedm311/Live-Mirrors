@@ -271,6 +271,10 @@ const ERR_FA = [
   [/^the custom nginx configuration of this mirror does not fit/, 'پیکربندی nginx سفارشی این میرور با تنظیمات جدید نمی‌خواند؛ اول آن را ویرایش کنید یا به پیکربندی خودکار برگردانید'],
   [/^certbot failed/, 'صدور گواهی با certbot ناموفق بود'],
   [/^forbidden$/, 'دسترسی از این نشانی مجاز نیست'],
+  [/^the file is not UTF-8 text$/, 'این فایل متنی (UTF-8) نیست و در پنل ویرایش نمی‌شود'],
+  [/^the file is larger than (\d+) KiB/, (m) => `فایل بزرگ‌تر از ${ltr(m[1] + ' KiB')} است و در پنل ویرایش نمی‌شود`],
+  [/^the file changed since it was opened$/, 'این فایل بعد از باز شدن در ویرایشگر عوض شده است'],
+  [/^the file is being downloaded$/, 'این فایل همین حالا در حال دانلود است؛ چند لحظه بعد دوباره ذخیره کنید'],
   [/^this panel is open over plain HTTP/, 'پنل با HTTP باز شده است؛ برای فرستادن رمز سرور آن را با HTTPS باز کنید'],
 ];
 
@@ -431,6 +435,7 @@ const ROUTES = [
   [/^\/mirrors\/([^/]+)\/stats$/, () => pageMirrorStats, '/mirrors'],
   [/^\/mirrors\/([^/]+)\/nginx$/, () => pageMirrorNginx, '/mirrors'],
   [/^\/mirrors\/([^/]+)\/files$/, () => pageFiles, '/mirrors'],
+  [/^\/mirrors\/([^/]+)\/files\/edit$/, () => pageFileEdit, '/mirrors'],
   [/^\/mirrors\/([^/]+)$/, () => pageMirrorEdit, '/mirrors'],
   [/^\/jobs$/, () => pageJobs, '/jobs'],
   [/^\/requests$/, () => pageRequests, '/requests'],
@@ -2265,17 +2270,15 @@ function nginxProblem(err, file) {
 }
 
 // codeEditor is a plain textarea with line numbers beside it.
-function codeEditor(value, onChange) {
+function codeEditor(value, onChange, label = 'پیکربندی nginx') {
   const area = h('textarea', { class: 'code-area', wrap: 'off', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off',
-    dir: 'ltr', 'aria-label': 'پیکربندی nginx' });
+    dir: 'ltr', 'aria-label': label });
   const nums = h('div', { class: 'code-nums', 'aria-hidden': 'true' });
-  let count = 0, marked = 0;
-  const sync = () => {
-    const n = area.value.split('\n').length;
-    if (n !== count) {
-      count = n;
-      replace(nums, Array.from({ length: n }, (_, i) => h('div', { class: i + 1 === marked && 'bad' }, String(i + 1))));
-    }
+  let marked = 0;
+  const sync = () => { // only the difference: a file may have thousands of lines
+    const n = area.value.split('\n').length, had = nums.childElementCount;
+    if (n > had) nums.append(...Array.from({ length: n - had }, (_, i) => h('div', null, String(had + i + 1))));
+    for (let i = had; i > n; i--) nums.lastChild.remove();
     nums.scrollTop = area.scrollTop;
   };
   area.addEventListener('scroll', () => { nums.scrollTop = area.scrollTop; });
@@ -2814,7 +2817,7 @@ async function pageFiles(ctx) {
   };
   if (!FILE_COLS.some(c => c[0] === st.sort)) st.sort = 'path';
   if (!state.mirrors.some(m => m.id === st.mirror)) st.mirror = state.mirrors[0].id;
-  const selected = new Set();
+  const selected = new Set(), edited = new Set(); // paths
   const body = h('div');
   const pathbar = h('div', { class: 'pathbar' });
   const bulk = h('div', { class: 'toolbar hidden' });
@@ -2887,6 +2890,7 @@ async function pageFiles(ctx) {
         body: `${fmtNum(paths.length)} فایل از دیسک حذف می‌شود. با درخواست بعدی کاربر، دوباره از مبدأ دریافت خواهند شد.` });
       if (!ok) return;
     }
+    if (kind === 'refresh' && !await confirmLosingEdits(paths.filter(p => edited.has(p)).length, 'دانلود دوباره', 'نسخهٔ مبدأ جای متن ویرایش‌شدهٔ شما را می‌گیرد')) return;
     try {
       const res = kind === 'delete'
         ? await POST('/mirrors/' + encodeURIComponent(st.mirror) + '/files/delete', { paths })
@@ -2900,6 +2904,7 @@ async function pageFiles(ctx) {
   };
 
   const setLock = async (paths, lock) => {
+    if (!lock && !await confirmLosingEdits(paths.filter(p => edited.has(p)).length, 'باز کردن قفل', 'با بازبینی بعدی، نسخهٔ مبدأ جای متن ویرایش‌شدهٔ شما را می‌گیرد')) return;
     try {
       const s = outcomeSummary(await POST('/mirrors/' + encodeURIComponent(st.mirror) + '/files/' + (lock ? 'lock' : 'unlock'), { paths }));
       if (s.errors.length < paths.length) {
@@ -2972,11 +2977,14 @@ async function pageFiles(ctx) {
       const cb = h('input', { type: 'checkbox', value: f.path, checked: selected.has(f.path), 'aria-label': 'انتخاب ' + f.path,
         onchange: () => { if (cb.checked) selected.add(f.path); else selected.delete(f.path); all.checked = boxes.every(b => b.checked); renderBulk(); } });
       boxes.push(cb);
+      if (f.edited_at) edited.add(f.path); else edited.delete(f.path);
+      const noEdit = f.size > MAX_EDIT ? 'بزرگ‌تر از 512 KiB است و در پنل ویرایش نمی‌شود' : BINARY_EXT.test(f.path) ? 'فایل متنی نیست' : '';
       const url = mirrorURL(m, f.path);
       rows.push(h('tr', null,
         h('td', { class: 'sel' }, cb),
         h('td', { class: 'fname' }, h('span', { class: 'entry' }, icon('file'), h('span', { class: 'n' }, f.path.slice(cut))),
           flat && dirLink(f.path.slice(0, cut), 'sub in', f.path.slice(0, cut), ''),
+          f.edited_at && h('span', { class: 'sub', title: fmtDate(f.edited_at) }, 'ویرایش‌شده، ' + fmtRel(f.edited_at)),
           f.check_error && h('span', { class: 'err-text' }, 'بازبینی: ' + f.check_error)),
         h('td', { class: 'num' }, fmtBytes(f.size)),
         h('td', { class: 'num' }, fmtNum(f.hits)),
@@ -2986,6 +2994,8 @@ async function pageFiles(ctx) {
           : f.next_check_at ? timeEl(f.next_check_at) : h('span', { class: 'faint' }, 'هرگز')),
         h('td', { class: 'actions' },
           url && h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', class: 'btn sm ghost icon', title: 'باز کردن فایل' }, icon('external')),
+          btn('', { icon: 'edit', size: 'sm', kind: 'ghost', title: noEdit || 'ویرایش', disabled: !!noEdit,
+            onclick: () => go(`/mirrors/${encodeURIComponent(st.mirror)}/files/edit`, { path: f.path }) }),
           btn('', { icon: f.locked_at ? 'unlock' : 'lock', size: 'sm', kind: 'ghost', title: f.locked_at ? 'باز کردن قفل' : 'قفل کردن: بدون بازبینی و به‌روزرسانی خودکار',
             onclick: () => setLock([f.path], !f.locked_at) }),
           btn('', { icon: 'refresh', size: 'sm', kind: 'ghost', title: 'دانلود دوباره', onclick: () => act('refresh', [f.path]) }),
@@ -3014,6 +3024,147 @@ async function pageFiles(ctx) {
     } catch (e) { showError(e); }
   };
   await refresh();
+}
+
+// Files the server refuses to edit anyway; it decides about all others.
+const MAX_EDIT = 512 * 1024;
+const BINARY_EXT = /\.(rpm|drpm|deb|udeb|apk|gz|tgz|xz|txz|bz2|tbz2?|zst|lz4|lzma|zip|7z|rar|tar|zck|iso|img|qcow2|vmdk|bin|exe|msi|dll|so|o|a|jar|war|whl|gem|phar|db|sqlite|png|jpe?g|gif|webp|ico|woff2?|ttf|otf|eot|pdf|mp[34])$/i;
+
+async function confirmLosingEdits(n, title, text) {
+  return !n || confirmDialog({ title, ok: title, danger: true, body: text + (n > 1 ? ` (${fmtNum(n)} فایل)` : '') });
+}
+
+// Unsaved edits by mirror and path: { text, base }, base being the version
+// they started from.
+const fileDrafts = new Map();
+
+// pageFileEdit edits one stored text file.
+async function pageFileEdit(ctx) {
+  const id = ctx.params[0], path = ctx.query.get('path') || '', key = id + '\n' + path;
+  const base = '/mirrors/' + encodeURIComponent(id) + '/files';
+  const cut = path.lastIndexOf('/') + 1;
+  ctx.title(path.slice(cut) + ' · ' + id);
+  const m = (await loadMirrors()).find(x => x.id === id);
+  if (!m) { go('/mirrors'); return; }
+  const folder = '#' + base + qs({ dir: cut > 1 ? path.slice(0, cut) : '' });
+  const back = h('a', { class: 'btn', href: folder }, icon('folder'), 'بازگشت به پوشه');
+  const load = () => GET(base + '/content' + qs({ path }));
+  let doc;
+  try { doc = await load(); } catch (e) {
+    if (e.status === 401 || !ctx.alive) return;
+    const why = e.status === 404 ? 'این فایل دیگر روی دیسک نیست' : translateError(e.message) || e.message;
+    replace(ctx.el, mirrorHead(m, 'files', back), h('div', { class: 'alert bad' }, h('span', { class: 'ltr' }, path), ': ', why));
+    return;
+  }
+  if (!ctx.alive) return;
+
+  // A textarea only knows \n: remember what the file uses and put it back.
+  let saved, eol, mixed;
+  const take = (d) => {
+    doc = d;
+    saved = d.content.replace(/\r\n?/g, '\n');
+    const other = /[\r\n]/.test(d.content.replace(/\r\n/g, ''));
+    eol = d.content.includes('\r\n') && !other ? '\r\n' : '\n';
+    mixed = d.content.includes('\r') && other;
+  };
+  take(doc);
+
+  const status = h('span', { class: 'row' });
+  const notices = h('div', { class: 'stack' });
+  const result = h('div', { role: 'status', 'aria-live': 'polite' });
+  const editor = codeEditor(fileDrafts.get(key)?.text ?? saved, (v) => {
+    if (v === saved) fileDrafts.delete(key); else fileDrafts.set(key, { text: v, base: fileDrafts.get(key)?.base || doc.sha256 });
+    replace(result);
+    sync();
+  }, 'متن فایل ' + path);
+
+  const sync = () => {
+    const dirty = fileDrafts.has(key), f = doc.file;
+    replace(status,
+      f.locked_at && h('span', { class: 'badge accent', title: 'قفل از ' + fmtDate(f.locked_at) }, icon('lock'), 'قفل'),
+      f.edited_at && h('span', { class: 'badge', title: fmtDate(f.edited_at) }, 'ویرایش‌شده'),
+      dirty && h('span', { class: 'badge warn' }, 'ذخیره‌نشده'));
+    saveBtn.disabled = !dirty;
+    undoBtn.classList.toggle('hidden', !dirty);
+    originBtn.classList.toggle('hidden', !f.edited_at);
+    replace(notices, mixed && h('div', { class: 'alert warn' }, 'پایان خط‌های این فایل یکدست نیست؛ با ذخیره، همه به شکل لینوکس (LF) درمی‌آیند'));
+  };
+  const reset = (d) => {
+    fileDrafts.delete(key);
+    if (!ctx.alive) return;
+    take(d);
+    editor.value = saved;
+    replace(result);
+    sync();
+  };
+
+  // The file on disk is not the one this text started from.
+  const conflict = () => {
+    const mine = btn('ذخیرهٔ متن من به‌جای آن', { size: 'sm', kind: 'danger', onclick: () => busy(mine, async () => {
+      try { fileDrafts.set(key, { text: editor.value, base: (await load()).sha256 }); } catch (e) { showError(e); return; }
+      await save();
+    }) });
+    const theirs = btn('کنار گذاشتن متن من و دیدن نسخهٔ فعلی', { size: 'sm', onclick: () => busy(theirs, async () => {
+      try { reset(await load()); } catch (e) { showError(e); }
+    }) });
+    replace(result, h('div', { class: 'alert warn' }, 'این فایل بعد از باز شدن در ویرایشگر عوض شده است و چیزی ذخیره نشد.',
+      h('div', { class: 'row', css: { marginTop: '8px' } }, theirs, mine)));
+  };
+
+  const save = async () => {
+    const draft = fileDrafts.get(key);
+    if (!draft) return;
+    const body = { path, content: draft.text.replace(/\n/g, eol), base_sha256: draft.base };
+    replace(result);
+    if (new Blob([JSON.stringify(body)]).size > 1000 * 1000) { // the server reads at most 1 MiB
+      replace(result, h('div', { class: 'alert bad' }, 'متن بزرگ‌تر از آن است که در پنل ذخیره شود'));
+      return;
+    }
+    editor.readOnly = true;
+    try {
+      reset(await api('PUT', base + '/content', body));
+      toast('ذخیره شد', { detail: 'کاربران از همین حالا این نسخه را می‌گیرند. فایل قفل ماند تا بازبینی خودکار آن را عوض نکند.' });
+    } catch (e) {
+      if (e.status === 401) return;
+      if (/changed since/.test(e.message)) conflict();
+      else replace(result, h('div', { class: 'alert bad' }, 'ذخیره نشد: ', translateError(e.message) || e.message));
+    } finally { editor.readOnly = false; }
+  };
+
+  const saveBtn = btn('ذخیره', { kind: 'primary', icon: 'check', onclick: () => busy(saveBtn, save).finally(sync) });
+  const undoBtn = btn('لغو تغییرات', { onclick: async () => {
+    if (!await confirmDialog({ title: 'لغو تغییرات', ok: 'لغو شود', danger: true, body: 'تغییرات ذخیره‌نشدهٔ این صفحه پاک می‌شود' })) return;
+    try { reset(await load()); } catch (e) { showError(e); }
+  } });
+  const originBtn = btn('برگرداندن نسخهٔ مبدأ', { kind: 'danger', icon: 'refresh', onclick: async () => {
+    if (!await confirmDialog({ title: 'برگرداندن نسخهٔ مبدأ', ok: 'برگردد', danger: true,
+      body: 'فایل دوباره از مبدأ دانلود می‌شود و جای متن ویرایش‌شده را می‌گیرد. قفل فایل می‌ماند.' })) return;
+    try {
+      const s = outcomeSummary(await POST(base + '/refresh', { paths: [path] }));
+      if (s.errors.length) { showError(new ApiError(400, s.errors[0].error)); return; }
+      fileDrafts.delete(key);
+      toast('برای دانلود دوباره در صف قرار گرفت');
+      if (ctx.alive) location.hash = folder;
+    } catch (e) { showError(e); }
+  } });
+
+  const onKey = (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyS') { e.preventDefault(); if (!document.querySelector('dialog[open]')) saveBtn.click(); }
+  };
+  const leave = (e) => { if (fileDrafts.has(key)) e.preventDefault(); };
+  document.addEventListener('keydown', onKey);
+  window.addEventListener('beforeunload', leave);
+  ctx.onDispose(() => { document.removeEventListener('keydown', onKey); window.removeEventListener('beforeunload', leave); });
+
+  replace(ctx.el, mirrorHead(m, 'files', back),
+    h('div', { class: 'stack' }, notices,
+      h('div', { class: 'editor-shell on-dark' },
+        h('div', { class: 'editor-bar' }, h('span', { class: 'ltr path' }, path), h('span', { class: 'spacer' }), status), editor.el),
+      result,
+      h('div', { class: 'form-actions' }, saveBtn, undoBtn, h('span', { class: 'spacer' }), originBtn),
+      h('p', { class: 'faint small', css: { margin: 0 } },
+        'فایل بعد از ذخیره قفل می‌شود و تا وقتی خودتان آن را دوباره دانلود نکنید همین متن می‌ماند. اگر مخزن، checksum یا امضای این فایل را جای دیگری منتشر کرده باشد (مثل فایل‌های داخل repodata)، yum و apt نسخهٔ ویرایش‌شده را رد می‌کنند.')));
+  sync();
 }
 
 // ================================================================ events & audit

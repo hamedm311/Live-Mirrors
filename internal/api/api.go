@@ -98,6 +98,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/jobs/{id}", s.removeJob)
 	mux.HandleFunc("GET /api/v1/files", s.listFiles)
 	mux.HandleFunc("GET /api/v1/mirrors/{id}/files", s.listDir)
+	mux.HandleFunc("GET /api/v1/mirrors/{id}/files/content", s.getFileContent)
+	mux.HandleFunc("PUT /api/v1/mirrors/{id}/files/content", s.setFileContent)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/files/delete", s.deleteFiles)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/files/refresh", s.refreshFiles)
 	mux.HandleFunc("POST /api/v1/mirrors/{id}/files/lock", s.lockFiles(true))
